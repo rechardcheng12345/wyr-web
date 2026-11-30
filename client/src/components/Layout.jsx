@@ -198,6 +198,7 @@ export function Layout() {
               <span className="font-bold text-white">WYR Technology</span>
             </div>
             <p className="mt-4 max-w-xs text-sm leading-relaxed">NFC tags, RFID cards and readers. Ready stock, shipped from Kuala Lumpur.</p>
+            <p className="mt-3 max-w-xs text-sm leading-relaxed">Secure payment by FPX online banking through ToyyibPay.</p>
           </div>
           <FooterColumn title="Shop">
             <FooterLink to="/products">All products</FooterLink>

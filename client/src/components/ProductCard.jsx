@@ -5,7 +5,7 @@ import { Card } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import { formatPrice, formatSold } from "@/lib/utils";
 
-export function ProductImage({ src, alt, className }) {
+export function ProductImage({ src, alt, className, loading = "lazy" }) {
   if (!src) {
     return (
       <div className={`bg-muted text-muted-foreground grid place-items-center ${className ?? ""}`}>
@@ -14,7 +14,7 @@ export function ProductImage({ src, alt, className }) {
     );
   }
   // Shopee CDN images; no-referrer avoids hotlink checks.
-  return <img src={src} alt={alt} loading="lazy" referrerPolicy="no-referrer" className={`object-cover ${className ?? ""}`} />;
+  return <img src={src} alt={alt} loading={loading} referrerPolicy="no-referrer" className={`object-cover ${className ?? ""}`} />;
 }
 
 export function ProductCard({ product }) {

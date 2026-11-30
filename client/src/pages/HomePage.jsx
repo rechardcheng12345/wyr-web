@@ -5,14 +5,18 @@ import {
   Building2,
   CalendarHeart,
   CheckCircle2,
+  Clock,
   CreditCard,
+  FileText,
   MapPin,
   MessageCircle,
   Nfc,
   Package,
   Printer,
   Radio,
+  RotateCcw,
   ScanLine,
+  ShieldCheck,
   Smartphone,
   Star,
   Store,
@@ -23,11 +27,12 @@ import {
 } from "lucide-react";
 import { Link } from "react-router-dom";
 import { ErrorState } from "@/components/ErrorState";
-import { ProductCard, ProductCardSkeleton, ProductGrid } from "@/components/ProductCard";
-import { FreeShippingBanner } from "@/components/PromoBanners";
+import { ProductCard, ProductCardSkeleton, ProductGrid, ProductImage } from "@/components/ProductCard";
 import { Skeleton } from "@/components/ui/skeleton";
 import { fetchCategories, fetchProducts } from "@/lib/api";
 import { useSiteInfo, whatsappLink } from "@/lib/site";
+import { formatPrice, formatSold } from "@/lib/utils";
+import { hourText } from "@/pages/PolicyPages";
 
 const CATEGORY_ICONS = {
   "nfc-tags": Nfc,
@@ -69,43 +74,60 @@ const USE_CASES = [
 ];
 
 const PERKS = [
-  { icon: Store, title: "Ready stock in KL", body: "Most orders ship the next working day." },
+  { icon: Store, title: "Ready stock in KL", body: "Popular chips and readers are on the shelf, not ordered in after you pay." },
   { icon: BadgeCheck, title: "Tested chips", body: "Genuine NXP NTAG, MIFARE and Impinj inlays." },
   { icon: Smartphone, title: "Help programming", body: "Not sure which chip? We'll point you to the right one." },
-  { icon: Truck, title: "Ships nationwide", body: "One flat shipping rate anywhere in Malaysia, Sabah and Sarawak included." },
+  { icon: FileText, title: "Invoice for your company", body: "Buying for a business? Ask us and we'll issue an official invoice for your order." },
 ];
 
-function useFeatured() {
+// The hero shows the top sellers; the grid below continues from there.
+const HERO_COUNT = 4;
+const BEST_SELLER_COUNT = 12;
+
+function useBestSellers() {
   return useQuery({
-    queryKey: ["products", { pageSize: 8 }],
-    queryFn: () => fetchProducts({ pageSize: 8 }),
+    queryKey: ["products", { pageSize: BEST_SELLER_COUNT }],
+    queryFn: () => fetchProducts({ pageSize: BEST_SELLER_COUNT }),
   });
 }
 
-function ShopByNeed() {
+/** Top sellers with photo, price and sold count, so the first screen already shows real products. */
+function HeroBestSellers() {
+  const { data, isPending, isError } = useBestSellers();
+  if (isError) return null;
   return (
     <div className="relative">
       <div className="bg-brand-orange/25 absolute -top-12 -right-10 size-56 rounded-full blur-3xl" aria-hidden />
       <div className="bg-brand-blue/40 absolute -bottom-12 -left-10 size-56 rounded-full blur-3xl" aria-hidden />
       <div className="relative">
-        <p className="text-xs font-semibold tracking-[0.14em] text-slate-300 uppercase">Shop by need</p>
+        <p className="text-xs font-semibold tracking-[0.14em] text-slate-300 uppercase">Best sellers</p>
         <div className="mt-4 grid grid-cols-2 gap-3 sm:gap-4">
-          {USE_CASES.map(({ icon: Icon, title, body, to }) => (
-            <Link
-              key={title}
-              to={to}
-              className="group hover:ring-brand-orange/60 focus-visible:ring-brand-orange flex flex-col rounded-2xl bg-white/[0.06] p-4 ring-1 ring-white/15 backdrop-blur-sm transition-all outline-none hover:-translate-y-0.5 hover:bg-white/10 focus-visible:ring-2 sm:p-5"
-            >
-              <span className="bg-brand-orange/15 text-brand-orange group-hover:bg-brand-orange grid size-10 place-items-center rounded-xl transition-colors group-hover:text-white">
-                <Icon className="size-5" />
-              </span>
-              <span className="mt-4 font-semibold leading-snug">{title}</span>
-              <span className="mt-1.5 hidden flex-1 text-sm leading-relaxed text-slate-300 sm:block">{body}</span>
-              <span className="text-brand-orange mt-3 inline-flex items-center gap-1 text-sm font-semibold">
-                Browse <ArrowRight className="size-4 transition-transform group-hover:translate-x-0.5" />
-              </span>
-            </Link>
-          ))}
+          {isPending
+            ? Array.from({ length: HERO_COUNT }, (_, i) => <Skeleton key={i} className="aspect-[3/4] rounded-2xl bg-white/10" />)
+            : data.items.slice(0, HERO_COUNT).map((p) => {
+                const name = p.displayName ?? p.name;
+                return (
+                  <Link
+                    key={p.id}
+                    to={`/products/${p.slug}`}
+                    className="group focus-visible:ring-brand-orange text-foreground flex flex-col overflow-hidden rounded-2xl bg-white shadow-lg transition-transform outline-none hover:-translate-y-0.5 focus-visible:ring-2"
+                  >
+                    <ProductImage src={p.image} alt={name} loading="eager" className="aspect-square w-full" />
+                    <span className="flex flex-1 flex-col gap-1 p-3">
+                      <span className="line-clamp-2 text-sm leading-snug font-medium">{name}</span>
+                      <span className="mt-auto flex flex-wrap items-baseline justify-between gap-x-2 pt-1">
+                        <span className="font-semibold">
+                          {p.maxPrice != null && p.minPrice != null && p.maxPrice > p.minPrice && (
+                            <span className="text-muted-foreground text-xs font-normal">from </span>
+                          )}
+                          {formatPrice(p.minPrice)}
+                        </span>
+                        {p.sold > 0 && <span className="text-muted-foreground text-xs">{formatSold(p.sold)}</span>}
+                      </span>
+                    </span>
+                  </Link>
+                );
+              })}
         </div>
       </div>
     </div>
@@ -119,17 +141,17 @@ function Hero({ whatsapp }) {
         className="absolute inset-0 opacity-[0.07]"
         style={{ backgroundImage: "radial-gradient(circle at 1px 1px, white 1px, transparent 0)", backgroundSize: "24px 24px" }}
       />
-      <div className="relative mx-auto grid max-w-6xl items-center gap-14 px-4 py-16 md:py-24 lg:grid-cols-2">
+      <div className="relative mx-auto grid max-w-6xl items-center gap-12 px-4 py-12 md:py-16 lg:grid-cols-2">
         <div>
           <p className="inline-flex items-center gap-2 rounded-full bg-white/10 px-3 py-1 text-xs font-medium ring-1 ring-white/15">
             <span className="bg-brand-orange size-1.5 rounded-full" />
             NFC · RFID · UHF supplier in Malaysia
           </p>
-          <h1 className="mt-5 text-4xl font-extrabold tracking-tight text-balance sm:text-5xl lg:text-[3.4rem] lg:leading-[1.08]">
-            Tap-ready <span className="text-brand-orange">NFC & RFID</span> hardware, shipped across Malaysia
+          <h1 className="mt-5 text-4xl font-extrabold tracking-tight text-balance sm:text-5xl lg:text-[3.2rem] lg:leading-[1.08]">
+            NFC tags, RFID cards & readers, <span className="text-brand-orange">in stock in Kuala Lumpur</span>
           </h1>
           <p className="mt-5 max-w-lg text-lg text-slate-300">
-            NTAG stickers, access cards, readers and tap-to-review standees for shops, offices and makers.
+            NTAG stickers, access cards, key fobs, UHF labels and USB readers. Clear prices per piece, and lower prices for bigger quantities.
           </p>
           <div className="mt-8 flex flex-wrap gap-3">
             <Link
@@ -149,8 +171,8 @@ function Hero({ whatsapp }) {
               </a>
             )}
           </div>
-          <ul className="mt-10 flex flex-wrap gap-x-6 gap-y-2 text-sm text-slate-300">
-            {["Ready stock in KL", "Next working day dispatch", "Genuine NXP chips"].map((t) => (
+          <ul className="mt-8 flex flex-wrap gap-x-6 gap-y-2 text-sm text-slate-300">
+            {["Ready stock in KL", "Genuine NXP chips", "Ships to all of Malaysia"].map((t) => (
               <li key={t} className="flex items-center gap-1.5">
                 <CheckCircle2 className="text-brand-orange size-4" />
                 {t}
@@ -158,9 +180,84 @@ function Hero({ whatsapp }) {
             ))}
           </ul>
         </div>
-        <ShopByNeed />
+        <HeroBestSellers />
       </div>
     </section>
+  );
+}
+
+const ringgit = (v) => `RM${Number.isInteger(v) ? v : v.toFixed(2)}`;
+
+/** What a first-time buyer checks before paying: delivery cost and speed, payment, returns, who the seller is. */
+function TrustStrip({ site }) {
+  const { shipping, policies, business } = site;
+  const everywhere = "Anywhere in Malaysia, Sabah and Sarawak included";
+  const items = [
+    shipping?.freeThresholdRm != null
+      ? { icon: Truck, title: `Free shipping from ${ringgit(shipping.freeThresholdRm)}`, body: everywhere, to: "/shipping" }
+      : { icon: Truck, title: "Ships nationwide", body: everywhere, to: "/shipping" },
+    policies && {
+      icon: Clock,
+      title: "Same-day dispatch",
+      body: `For orders paid before ${hourText(policies.dispatchCutoffHour)} on a working day`,
+      to: "/shipping",
+    },
+    { icon: ShieldCheck, title: "Secure FPX payment", body: "Pay by online banking through ToyyibPay" },
+    policies && { icon: RotateCcw, title: `${policies.returnDays}-day returns`, body: "If an item is faulty or not what you ordered", to: "/returns" },
+    business?.regNo && { icon: BadgeCheck, title: "Registered company", body: `SSM no. ${business.regNo}`, to: "/about" },
+  ].filter(Boolean);
+  return (
+    <section className="bg-card border-b" aria-label="Why you can order with confidence">
+      <ul className="mx-auto grid max-w-6xl grid-cols-2 gap-x-6 gap-y-5 px-4 py-6 sm:grid-cols-3 lg:grid-flow-col lg:auto-cols-fr lg:grid-cols-none">
+        {items.map(({ icon: Icon, title, body, to }) => {
+          const content = (
+            <>
+              <span className="bg-brand-orange/10 text-brand-orange-deep grid size-10 shrink-0 place-items-center rounded-lg">
+                <Icon className="size-5" />
+              </span>
+              <span>
+                <span className="block text-sm leading-tight font-semibold">{title}</span>
+                <span className="text-muted-foreground mt-1 block text-xs leading-snug">{body}</span>
+              </span>
+            </>
+          );
+          return (
+            <li key={title}>
+              {to ? (
+                <Link to={to} className="focus-visible:ring-ring/50 flex items-start gap-3 rounded-lg outline-none hover:underline focus-visible:ring-[3px]">
+                  {content}
+                </Link>
+              ) : (
+                <div className="flex items-start gap-3">{content}</div>
+              )}
+            </li>
+          );
+        })}
+      </ul>
+    </section>
+  );
+}
+
+function ShopByNeed() {
+  return (
+    <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+      {USE_CASES.map(({ icon: Icon, title, body, to }) => (
+        <Link
+          key={title}
+          to={to}
+          className="group bg-card hover:border-brand-orange/50 focus-visible:ring-ring/50 flex flex-col rounded-xl border p-5 transition-all outline-none hover:-translate-y-0.5 hover:shadow-md focus-visible:ring-[3px]"
+        >
+          <span className="bg-brand-orange/10 text-brand-orange-deep group-hover:bg-brand-orange grid size-10 place-items-center rounded-lg transition-colors group-hover:text-white">
+            <Icon className="size-5" />
+          </span>
+          <span className="mt-4 leading-snug font-semibold">{title}</span>
+          <span className="text-muted-foreground mt-1.5 flex-1 text-sm leading-relaxed">{body}</span>
+          <span className="text-brand-orange-deep mt-3 inline-flex items-center gap-1 text-sm font-semibold">
+            Browse <ArrowRight className="size-4 transition-transform group-hover:translate-x-0.5" />
+          </span>
+        </Link>
+      ))}
+    </div>
   );
 }
 
@@ -210,19 +307,19 @@ function Categories() {
   );
 }
 
-function Featured() {
-  const { data, isPending, isError, refetch } = useFeatured();
+function MoreBestSellers() {
+  const { data, isPending, isError, refetch } = useBestSellers();
   if (isError) return <ErrorState onRetry={() => refetch()} />;
   return (
     <ProductGrid>
       {isPending
-        ? Array.from({ length: 8 }, (_, i) => <ProductCardSkeleton key={i} />)
-        : data.items.map((p) => <ProductCard key={p.id} product={p} />)}
+        ? Array.from({ length: BEST_SELLER_COUNT - HERO_COUNT }, (_, i) => <ProductCardSkeleton key={i} />)
+        : data.items.slice(HERO_COUNT).map((p) => <ProductCard key={p.id} product={p} />)}
     </ProductGrid>
   );
 }
 
-function Perks({ freeThresholdRm }) {
+function Perks() {
   return (
     <div className="bg-muted/50 grid gap-px overflow-hidden rounded-2xl border sm:grid-cols-2 lg:grid-cols-4">
       {PERKS.map(({ icon: Icon, title, body }) => (
@@ -231,10 +328,7 @@ function Perks({ freeThresholdRm }) {
             <Icon className="size-5" />
           </span>
           <p className="mt-4 font-semibold">{title}</p>
-          <p className="text-muted-foreground mt-1 text-sm">
-            {body}
-            {Icon === Truck && freeThresholdRm != null && ` Free shipping from RM${freeThresholdRm}.`}
-          </p>
+          <p className="text-muted-foreground mt-1 text-sm">{body}</p>
         </div>
       ))}
     </div>
@@ -281,25 +375,29 @@ export function HomePage() {
   return (
     <>
       <Hero whatsapp={whatsapp} />
+      <TrustStrip site={site} />
 
-      <section className="mx-auto max-w-6xl px-4 pt-16">
+      <section className="mx-auto max-w-6xl px-4 pt-14">
         <SectionHeading
-          eyebrow="Featured"
-          title="Popular products"
+          eyebrow="Best sellers"
+          title="More products customers buy most"
           action={
-            <Link to="/products" className="text-primary inline-flex items-center gap-1 text-sm font-semibold hover:underline">
+            <Link to="/products" className="text-primary inline-flex shrink-0 items-center gap-1 text-sm font-semibold hover:underline">
               View all <ArrowRight className="size-4" />
             </Link>
           }
         />
         <div className="mt-8">
-          <Featured />
+          <MoreBestSellers />
         </div>
       </section>
 
-      <div className="mx-auto max-w-6xl px-4 pt-16">
-        <FreeShippingBanner />
-      </div>
+      <section className="mx-auto max-w-6xl px-4 pt-20">
+        <SectionHeading eyebrow="Shop by need" title="What do you need it for?" />
+        <div className="mt-8">
+          <ShopByNeed />
+        </div>
+      </section>
 
       <section className="mx-auto max-w-6xl px-4 pt-20">
         <SectionHeading eyebrow="Categories" title="Shop by category" />
@@ -311,7 +409,7 @@ export function HomePage() {
       <section className="mx-auto max-w-6xl px-4 pt-20">
         <SectionHeading eyebrow="Why WYR" title="Local stock, real support" />
         <div className="mt-8">
-          <Perks freeThresholdRm={site.shipping?.freeThresholdRm} />
+          <Perks />
         </div>
       </section>
 
