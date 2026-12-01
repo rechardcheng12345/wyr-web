@@ -2,7 +2,8 @@ import { Prisma } from "@prisma/client";
 import { prisma } from "./db.js";
 
 export const WEBSITE_SOLD_STATUSES = ["paid", "sent_to_bigseller", "shipped", "completed"];
-export const MARKETPLACE_SOLD_STATUSES = ["paid", "shipped", "completed"];
+// "delivered" (awaiting the buyer's confirmation) is sold like shipped, though not settled yet.
+export const MARKETPLACE_SOLD_STATUSES = ["paid", "shipped", "delivered", "completed"];
 export const CHANNELS = ["website", "shopee", "lazada", "tiktok"];
 
 const TTL_MS = 60_000;

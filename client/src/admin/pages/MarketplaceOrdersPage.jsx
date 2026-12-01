@@ -21,6 +21,7 @@ const STATUS = {
   unpaid: { label: "Unpaid", className: "bg-slate-100 text-slate-700" },
   paid: { label: "Paid", className: "bg-blue-50 text-blue-700" },
   shipped: { label: "Shipped", className: "bg-indigo-50 text-indigo-700" },
+  delivered: { label: "Delivered · awaiting confirm", className: "bg-teal-50 text-teal-700" },
   completed: { label: "Completed", className: "bg-emerald-50 text-emerald-700" },
   cancelled: { label: "Cancelled", className: "bg-red-50 text-red-700" },
   returned: { label: "Returned", className: "bg-amber-50 text-amber-800" },
@@ -404,6 +405,12 @@ function OrderRows({ o, isOpen, onToggle }) {
         <td className="px-3 py-2.5">
           <StatusPill status={o.status} />
           {o.reversed && <span className="text-muted-foreground mt-0.5 block text-[11px]">all reversed</span>}
+          {o.platformStatus && o.platformStatus.toLowerCase().replace(/[\s-]+/g, "_") !== o.status && (
+            <span className="text-muted-foreground mt-0.5 block font-mono text-[10px]" title="The status as the platform sent it">
+              {o.platformStatus}
+              {/^in[\s_-]?cancel$/i.test(o.platformStatus) && " · cancel requested"}
+            </span>
+          )}
         </td>
         <td className="max-w-72 px-3 py-2.5">
           <span className="line-clamp-2 text-xs">{o.items.map((i) => `${formatNumber(i.qty)}× ${i.sku}`).join(", ")}</span>
@@ -466,6 +473,11 @@ function OrderRows({ o, isOpen, onToggle }) {
                   ))}
                 </ul>
                 {o.buyerName && <p className="text-muted-foreground mt-2 text-xs">Buyer: {o.buyerName}</p>}
+                {o.total != null && o.revenue > 0 && Math.abs(o.total - o.revenue) >= 0.01 && (
+                  <p className="text-muted-foreground mt-1 text-xs" title="Sales use the items' selling prices; vouchers you fund are a fee, platform-funded ones aren't your cost">
+                    Buyer paid {formatRM(o.total)} (items {formatRM(o.revenue)}; the difference is vouchers or shipping)
+                  </p>
+                )}
               </div>
               <div>
                 <p className="text-muted-foreground mb-1 flex items-center gap-2 text-xs font-semibold uppercase">
