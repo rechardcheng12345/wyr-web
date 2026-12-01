@@ -1,4 +1,4 @@
-import { AlertTriangle, ArrowDown, ArrowUp, Boxes, CheckCircle2, Clock, Download, History, ImageOff, Lock, Pencil, RefreshCw, Search } from "lucide-react";
+import { AlertTriangle, ArrowDown, ArrowUp, Boxes, CheckCircle2, Clock, Download, History, ImageOff, Lock, Pencil, RefreshCw, Search, Wallet } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Link } from "react-router-dom";
 import { Pagination, usePagination } from "@/components/Pagination";
@@ -11,7 +11,7 @@ import { Modal } from "../components/Modal";
 import { PageHeader } from "../components/PageHeader";
 import { StatCard } from "../components/StatCard";
 import { SkuMappingTab } from "../components/SkuMappingTab";
-import { formatNumber } from "../format";
+import { formatNumber, formatRM } from "../format";
 import { listMovements, loadInventory } from "../services/inventoryService";
 
 const CHANNELS = [
@@ -166,7 +166,7 @@ function csvCell(value) {
 
 function exportCsv(rows, period) {
   const suffix = period === "30" ? "30" : "";
-  const header = ["Product", "Variant", "SKU", "Category", "Hidden", "On shelf", "Locked (to ship)", "Held (unpaid)", "Safety buffer", "Sellable on shop", ...CHANNELS.map((c) => `Sold ${c.label}${period === "30" ? " (30 days)" : ""}`), "Sold total", "Sync status", "Last synced", "Shopee SKUs", "Lazada SKUs", "TikTok SKUs"];
+  const header = ["Product", "Variant", "SKU", "Category", "Hidden", "On shelf", "Locked (to ship)", "Held (unpaid)", "Safety buffer", "Sellable on shop", ...CHANNELS.map((c) => `Sold ${c.label}${period === "30" ? " (30 days)" : ""}`), "Sold total", "Sync status", "Last synced", "Shopee SKUs", "Lazada SKUs", "TikTok SKUs", "Costing qty", "Average cost (RM)", "Stock value (RM)"];
   const lines = rows.map((r) =>
     [
       r.productName,
@@ -186,6 +186,9 @@ function exportCsv(rows, period) {
       r.mappings.shopee,
       r.mappings.lazada,
       r.mappings.tiktok,
+      r.costQty,
+      r.avgCost ?? "",
+      r.stockValue ?? "",
     ]
       .map(csvCell)
       .join(","),
@@ -229,6 +232,7 @@ export function InventoryPage() {
   const [period, setPeriod] = useState("all");
   const [sort, setSort] = useState({ key: "product", dir: 1 });
   const [history, setHistory] = useState(null);
+  const [costingSince, setCostingSince] = useState(null);
 
   const load = useCallback(async () => {
     setIsLoading(true);
@@ -237,6 +241,7 @@ export function InventoryPage() {
       const data = await loadInventory();
       setRows(data.items);
       setSync(data.sync);
+      setCostingSince(data.costingStartedAt);
     } catch (err) {
       setError(err.message);
     } finally {
@@ -268,6 +273,8 @@ export function InventoryPage() {
       sellable: (r) => r.sellable,
       syncedAt: (r) => (r.syncedAt ? new Date(r.syncedAt).getTime() : 0),
       soldTotal: (r) => soldOf(r, "total"),
+      avgCost: (r) => r.avgCost ?? -1,
+      stockValue: (r) => r.stockValue ?? -1,
       ...Object.fromEntries(CHANNELS.map((c) => [`sold_${c.key}`, (r) => soldOf(r, c.key)])),
     };
     const value = values[sort.key] ?? values.product;
@@ -295,14 +302,18 @@ export function InventoryPage() {
     let locked = 0;
     let held = 0;
     let out = 0;
+    let value = 0;
+    let noCost = 0;
     for (const r of rows) {
+      value += r.stockValue ?? 0;
+      if (r.avgCost == null && r.costQty !== 0) noCost++;
       onShelf += r.onShelf;
       locked += r.lockedToShip;
       held += r.reserved;
       if (r.sellable === 0) out++;
       for (const o of r.lockedOrders) orders.add(o.orderNo);
     }
-    return { onShelf, locked, held, out, lockedSkus: rows.filter((r) => r.lockedToShip > 0).length, orders: orders.size };
+    return { value, noCost, onShelf, locked, held, out, lockedSkus: rows.filter((r) => r.lockedToShip > 0).length, orders: orders.size };
   }, [rows]);
 
   const sortHeader = (key, label) => (
@@ -365,6 +376,31 @@ export function InventoryPage() {
     },
     ...CHANNELS.map((c) => ({ key: `sold_${c.key}`, header: sortHeader(`sold_${c.key}`, c.label), align: "right", render: (r) => muted(soldOf(r, c.key)) })),
     { key: "soldTotal", header: sortHeader("soldTotal", "Sold"), align: "right", render: (r) => <span className="font-medium">{formatNumber(soldOf(r, "total"))}</span> },
+    {
+      key: "avgCost",
+      header: sortHeader("avgCost", "Avg cost"),
+      align: "right",
+      render: (r) =>
+        r.avgCost == null ? (
+          r.costQty ? (
+            <span className="text-amber-700" title="Sold or counted with no cost yet: add it to the opening cost sheet on Costing">
+              no cost
+            </span>
+          ) : (
+            <span className="text-muted-foreground">—</span>
+          )
+        ) : (
+          <span className="tabular-nums" title={`${formatNumber(r.costQty)} pieces counted for costing`}>
+            {r.avgCost < 1 ? `RM ${r.avgCost.toFixed(4)}` : formatRM(r.avgCost)}
+          </span>
+        ),
+    },
+    {
+      key: "stockValue",
+      header: sortHeader("stockValue", "Value"),
+      align: "right",
+      render: (r) => (r.stockValue == null ? <span className="text-muted-foreground">—</span> : <span className="font-medium tabular-nums">{formatRM(r.stockValue)}</span>),
+    },
     {
       key: "sync",
       header: sortHeader("syncedAt", "Sync"),
@@ -443,7 +479,19 @@ export function InventoryPage() {
 
       <SyncBanner sync={sync} />
 
-      <div className="mb-6 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+      <div className="mb-6 grid gap-4 sm:grid-cols-2 xl:grid-cols-5">
+        <StatCard
+          label="Stock value at cost"
+          icon={Wallet}
+          value={costingSince ? formatRM(totals.value) : "Not started"}
+          hint={
+            !costingSince
+              ? "Upload the opening cost sheet on Costing"
+              : totals.noCost
+                ? `${totals.noCost} SKU${totals.noCost === 1 ? "" : "s"} without a cost yet`
+                : "Costing quantities × average cost"
+          }
+        />
         <StatCard label="Pieces on shelf" icon={Boxes} value={formatNumber(totals.onShelf)} hint={`${rows.length} SKUs`} />
         <StatCard label="Locked for orders to ship" icon={Lock} value={formatNumber(totals.locked)} hint={`${totals.lockedSkus} SKUs · ${totals.orders} order${totals.orders === 1 ? "" : "s"}`} />
         <StatCard label="Held by unpaid orders" icon={Clock} value={formatNumber(totals.held)} hint="Released if not paid in time" />

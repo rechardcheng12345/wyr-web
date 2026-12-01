@@ -99,6 +99,9 @@ model ProductVariant {
   documentLines DocumentLine[]
   stockMovements StockMovement[]
   marketplaceOrderItems MarketplaceOrderItem[]
+  itemCost      ItemCost?
+  costMovements CostMovement[]
+  feeRates      VariantFeeRate[]
 
   @@map("product_variants")
 }
@@ -341,52 +344,111 @@ enum SkuMatchMethod {
 // Cross-platform SKU mapping (Lazada SKUs often carry pack prefixes, e.g. wholesale3_black_nfcntag215 -> nfcntag215)
 model PlatformSku {
   id             Int             @id @default(autoincrement())
-  variantId      Int             @map("variant_id")
+  // Null only for a no-stock SKU.
+  variantId      Int?            @map("variant_id")
   platform       SkuPlatform
   platformSku    String          @map("platform_sku") @db.VarChar(120)
   externalItemId String?         @map("external_item_id") @db.VarChar(50)
   packQty        Int             @default(1) @map("pack_qty")
+  // A listing that sells no stock (a cloning service, a review package): known, but never costed.
+  noStock        Boolean         @default(false) @map("no_stock")
   matchMethod    SkuMatchMethod? @default(exact) @map("match_method")
   needsReview    Boolean?        @default(false) @map("needs_review")
-  variant        ProductVariant  @relation(fields: [variantId], references: [id])
+  variant        ProductVariant? @relation(fields: [variantId], references: [id], onDelete: Restrict)
 
   @@unique([platform, platformSku])
   @@map("platform_skus")
 }
 
+// A purchase is recorded when it's paid (the owner pays suppliers on ordering; there's no PO step).
+// Goods then arrive in one or more receipts.
 enum PurchaseOrderStatus {
-  draft
-  ordered
+  paid
+  partly_received
   received
   cancelled
 }
 
 model PurchaseOrder {
-  id         Int                 @id @default(autoincrement())
-  poNumber   String              @unique @map("po_number") @db.VarChar(30)
-  supplier   String              @db.VarChar(150)
-  orderDate  DateTime            @map("order_date") @db.Date
-  status     PurchaseOrderStatus @default(draft)
-  notes      String?             @db.Text
-  createdAt  DateTime            @default(now()) @map("created_at") @db.Timestamp(0)
-  receivedAt DateTime?           @map("received_at") @db.Timestamp(0)
-  lines      PurchaseOrderLine[]
+  id           Int                 @id @default(autoincrement())
+  poNumber     String              @unique @map("po_number") @db.VarChar(30)
+  supplier     String              @db.VarChar(150)
+  // The date it was paid.
+  orderDate    DateTime            @map("order_date") @db.Date
+  status       PurchaseOrderStatus @default(paid)
+  // Currency the supplier was paid in, and RM per 1 unit of it at the rate paid (1 for MYR).
+  currency     String              @default("MYR") @db.VarChar(3)
+  exchangeRate Decimal             @default(1) @map("exchange_rate") @db.Decimal(12, 6)
+  paymentRef   String?             @map("payment_ref") @db.VarChar(100)
+  notes        String?             @db.Text
+  createdAt    DateTime            @default(now()) @map("created_at") @db.Timestamp(0)
+  // When the last of the goods arrived.
+  receivedAt   DateTime?           @map("received_at") @db.Timestamp(0)
+  lines        PurchaseOrderLine[]
+  receipts     PurchaseReceipt[]
 
   @@map("purchase_orders")
 }
 
 model PurchaseOrderLine {
-  id              Int             @id @default(autoincrement())
-  purchaseOrderId Int             @map("purchase_order_id")
-  variantId       Int?            @map("variant_id")
-  sku             String?         @db.VarChar(80)
-  description     String          @db.VarChar(255)
+  id              Int                   @id @default(autoincrement())
+  purchaseOrderId Int                   @map("purchase_order_id")
+  variantId       Int?                  @map("variant_id")
+  sku             String?               @db.VarChar(80)
+  description     String                @db.VarChar(255)
   qty             Int
-  unitCost        Decimal         @map("unit_cost") @db.Decimal(10, 2)
-  purchaseOrder   PurchaseOrder   @relation(fields: [purchaseOrderId], references: [id], onDelete: Cascade)
-  variant         ProductVariant? @relation(fields: [variantId], references: [id], onDelete: SetNull)
+  // Price per piece in the purchase's currency, as paid.
+  unitPrice       Decimal               @map("unit_price") @db.Decimal(12, 4)
+  // The same in RM (unit price × exchange rate): goods only, before freight and other extra costs.
+  unitCost        Decimal               @map("unit_cost") @db.Decimal(12, 4)
+  purchaseOrder   PurchaseOrder         @relation(fields: [purchaseOrderId], references: [id], onDelete: Cascade)
+  variant         ProductVariant?       @relation(fields: [variantId], references: [id], onDelete: SetNull)
+  receiptLines    PurchaseReceiptLine[]
 
   @@map("purchase_order_lines")
+}
+
+// One delivery of a purchase. Its extra costs (freight, duty, charges) are spread over the goods in
+// this delivery by value, giving each piece its landed cost, which is what costing averages.
+model PurchaseReceipt {
+  id              Int                   @id @default(autoincrement())
+  purchaseOrderId Int                   @map("purchase_order_id")
+  receivedOn      DateTime              @map("received_on") @db.Date
+  note            String?               @db.VarChar(255)
+  createdAt       DateTime              @default(now()) @map("created_at") @db.Timestamp(0)
+  purchaseOrder   PurchaseOrder         @relation(fields: [purchaseOrderId], references: [id], onDelete: Cascade)
+  lines           PurchaseReceiptLine[]
+  costs           PurchaseReceiptCost[]
+
+  @@index([purchaseOrderId])
+  @@map("purchase_receipts")
+}
+
+model PurchaseReceiptLine {
+  id             Int               @id @default(autoincrement())
+  receiptId      Int               @map("receipt_id")
+  lineId         Int               @map("line_id")
+  qty            Int
+  // RM per piece: goods cost plus this piece's share of the receipt's extra costs.
+  landedUnitCost Decimal           @map("landed_unit_cost") @db.Decimal(12, 4)
+  receipt        PurchaseReceipt   @relation(fields: [receiptId], references: [id], onDelete: Cascade)
+  line           PurchaseOrderLine @relation(fields: [lineId], references: [id], onDelete: Cascade)
+
+  @@index([receiptId])
+  @@index([lineId])
+  @@map("purchase_receipt_lines")
+}
+
+model PurchaseReceiptCost {
+  id        Int             @id @default(autoincrement())
+  receiptId Int             @map("receipt_id")
+  label     String          @db.VarChar(100)
+  // RM.
+  amount    Decimal         @db.Decimal(10, 2)
+  receipt   PurchaseReceipt @relation(fields: [receiptId], references: [id], onDelete: Cascade)
+
+  @@index([receiptId])
+  @@map("purchase_receipt_costs")
 }
 
 model Setting {
@@ -550,6 +612,19 @@ model MarketplaceOrder {
   buyerName        String?                @map("buyer_name") @db.VarChar(150)
   total            Decimal?               @db.Decimal(10, 2)
   orderedAt        DateTime?              @map("ordered_at") @db.Timestamp(0)
+  // What the platform charged and paid out for this order (RM), as sent with the order; null = not
+  // sent yet. Charges are >= 0, except feeOther, which is signed (negative = credited to us).
+  feeCommission    Decimal?               @map("fee_commission") @db.Decimal(10, 2)
+  feeTransaction   Decimal?               @map("fee_transaction") @db.Decimal(10, 2)
+  feeService       Decimal?               @map("fee_service") @db.Decimal(10, 2)
+  feeAffiliate     Decimal?               @map("fee_affiliate") @db.Decimal(10, 2)
+  feeShipping      Decimal?               @map("fee_shipping") @db.Decimal(10, 2)
+  sellerVoucher    Decimal?               @map("seller_voucher") @db.Decimal(10, 2)
+  feeOther         Decimal?               @map("fee_other") @db.Decimal(10, 2)
+  payout           Decimal?               @db.Decimal(10, 2)
+  paidOutAt        DateTime?              @map("paid_out_at") @db.Timestamp(0)
+  // Where the fee figures came from: "sync" (sent with the order); null = none yet.
+  feesSource       String?                @map("fees_source") @db.VarChar(20)
   createdAt        DateTime               @default(now()) @map("created_at") @db.Timestamp(0)
   updatedAt        DateTime               @default(now()) @updatedAt @map("updated_at") @db.Timestamp(0)
   items            MarketplaceOrderItem[]
@@ -566,12 +641,108 @@ model MarketplaceOrderItem {
   name      String?          @db.VarChar(255)
   qty       Int
   unitPrice Decimal?         @map("unit_price") @db.Decimal(10, 2)
-  // Matched through platform_skus (pack SKUs multiply qty by pack_qty) or product_variants.sku; null = unknown SKU.
+  // Matched through platform_skus (pack SKUs multiply qty by pack_qty) or product_variants.sku; null = unknown
+  // SKU, unless noStock (a SKU mapped as selling no stock).
   variantId Int?             @map("variant_id")
   packQty   Int              @default(1) @map("pack_qty")
+  noStock   Boolean          @default(false) @map("no_stock")
   order     MarketplaceOrder @relation(fields: [orderId], references: [id], onDelete: Cascade)
   variant   ProductVariant?  @relation(fields: [variantId], references: [id], onDelete: SetNull)
 
   @@index([orderId])
   @@map("marketplace_order_items")
+}
+
+// Costing ledger (src/costing.js). Kept apart from website stock (inventory), which BigSeller owns:
+// these quantities exist only to value stock and cost each sale with a moving average.
+model ItemCost {
+  variantId Int            @id @map("variant_id")
+  // Pieces on hand for costing. May go below zero when sales are recorded before the purchase.
+  qty       Int            @default(0)
+  // Moving average cost per piece in RM; null until the item has a cost (opening sheet or a purchase).
+  avgCost   Decimal?       @map("avg_cost") @db.Decimal(12, 4)
+  updatedAt DateTime       @default(now()) @updatedAt @map("updated_at") @db.Timestamp(0)
+  variant   ProductVariant @relation(fields: [variantId], references: [id], onDelete: Cascade)
+
+  @@map("item_costs")
+}
+
+model CostMovement {
+  id        Int            @id @default(autoincrement())
+  variantId Int            @map("variant_id")
+  // Pieces in (+) or out (-).
+  qty       Int
+  // RM per piece of this movement: the purchase cost coming in, the average going out. Null = the
+  // item had no cost yet, so the sale's cost is missing.
+  unitCost  Decimal?       @map("unit_cost") @db.Decimal(12, 4)
+  // opening | adjustment | purchase | website | marketplace | b2b
+  source    String         @db.VarChar(20)
+  // The purchase receipt, website order, marketplace order or delivery order behind it.
+  sourceId  Int?           @map("source_id")
+  qtyAfter  Int            @map("qty_after")
+  avgAfter  Decimal?       @map("avg_after") @db.Decimal(12, 4)
+  note      String?        @db.VarChar(255)
+  createdAt DateTime       @default(now()) @map("created_at") @db.Timestamp(0)
+  variant   ProductVariant @relation(fields: [variantId], references: [id], onDelete: Cascade)
+
+  @@index([variantId, id])
+  @@index([source, sourceId])
+  @@map("cost_movements")
+}
+
+// A product's own marketplace commission rate, from the owner's fee sheet (src/fees.js). Without one,
+// the platform's default commission in Settings applies.
+model VariantFeeRate {
+  id            Int            @id @default(autoincrement())
+  variantId     Int            @map("variant_id")
+  platform      SkuPlatform
+  // Percent of the item's selling price, e.g. 11.5.
+  commissionPct Decimal        @map("commission_pct") @db.Decimal(5, 2)
+  updatedAt     DateTime       @default(now()) @updatedAt @map("updated_at") @db.Timestamp(0)
+  variant       ProductVariant @relation(fields: [variantId], references: [id], onDelete: Cascade)
+
+  @@unique([variantId, platform])
+  @@map("variant_fee_rates")
+}
+
+// How a platform's income/settlement report maps onto order fees (src/fee-reports.js): which sheet,
+// header row, order number column and fee columns. Saved on each import, so the next one is one click.
+model FeeReportPreset {
+  platform  SkuPlatform @id
+  config    Json
+  updatedAt DateTime    @default(now()) @updatedAt @map("updated_at") @db.Timestamp(0)
+
+  @@map("fee_report_presets")
+}
+
+// A business cost outside cost of goods (ads, packaging, courier bills, salaries, rent, software), for
+// the Profit & Loss report (src/pnl.js).
+model Expense {
+  id        Int      @id @default(autoincrement())
+  date      DateTime @db.Date
+  category  String   @db.VarChar(60)
+  // RM.
+  amount    Decimal  @db.Decimal(12, 2)
+  note      String?  @db.VarChar(255)
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamp(0)
+  updatedAt DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamp(0)
+
+  @@index([date])
+  @@map("expenses")
+}
+
+// One applied income report upload, for the history list.
+model FeeReportImport {
+  id            Int         @id @default(autoincrement())
+  platform      SkuPlatform
+  fileName      String      @map("file_name") @db.VarChar(255)
+  ordersUpdated Int         @map("orders_updated")
+  notFound      Int         @map("not_found")
+  // RM: total fees and total payout in the file, for the orders that were updated.
+  feesTotal     Decimal     @map("fees_total") @db.Decimal(12, 2)
+  payoutTotal   Decimal?    @map("payout_total") @db.Decimal(12, 2)
+  createdAt     DateTime    @default(now()) @map("created_at") @db.Timestamp(0)
+
+  @@index([platform, id])
+  @@map("fee_report_imports")
 }

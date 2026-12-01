@@ -32,6 +32,9 @@ import {
   TOYYIBPAY_PAYMENT_CHANNEL,
   WHATSAPP_NUMBER,
   GA_MEASUREMENT_ID,
+  GATEWAY_FEE_PCT,
+  GATEWAY_FEE_PER_ORDER,
+  MARKETPLACE_FEE_DEFAULTS,
 } from "./constants.js";
 import { prisma } from "./db.js";
 
@@ -100,6 +103,58 @@ function oneOf(options) {
     return v;
   };
 }
+
+function percent(raw) {
+  const n = Number(raw);
+  if (raw === "" || raw == null || !Number.isFinite(n) || n < 0 || n > 100) throw new Error("A percentage from 0 to 100");
+  return Math.round(n * 100) / 100;
+}
+
+const FEE_PLATFORMS = [
+  ["shopee", "Shopee"],
+  ["lazada", "Lazada"],
+  ["tiktok", "TikTok Shop"],
+];
+
+// Default fee rates per platform, for estimating fees until the real ones arrive (src/fees.js).
+const FEE_SETTINGS = FEE_PLATFORMS.flatMap(([p, name]) => [
+  {
+    key: `fee_${p}_commission_pct`,
+    group: "Marketplace fees (estimates)",
+    label: `${name}: commission (%)`,
+    help: "Of each item's selling price, for products without their own rate in the fee rates sheet (Marketplace Orders).",
+    type: "percent",
+    defaultValue: MARKETPLACE_FEE_DEFAULTS[p].commission,
+    parse: percent,
+  },
+  {
+    key: `fee_${p}_transaction_pct`,
+    group: "Marketplace fees (estimates)",
+    label: `${name}: transaction / payment fee (%)`,
+    help: "Of the order's item total.",
+    type: "percent",
+    defaultValue: MARKETPLACE_FEE_DEFAULTS[p].transaction,
+    parse: percent,
+  },
+  {
+    key: `fee_${p}_service_pct`,
+    group: "Marketplace fees (estimates)",
+    label: `${name}: service programmes (%)`,
+    help: "Free-shipping, cashback or similar programmes you've joined, as a percent of the item total. 0 if none.",
+    type: "percent",
+    defaultValue: MARKETPLACE_FEE_DEFAULTS[p].service,
+    parse: percent,
+  },
+  {
+    key: `fee_${p}_per_order`,
+    group: "Marketplace fees (estimates)",
+    label: `${name}: fixed fee per order`,
+    help: "A flat charge on every order, if the platform has one.",
+    type: "money",
+    defaultValue: MARKETPLACE_FEE_DEFAULTS[p].perOrder,
+    parse: money,
+  },
+]);
 
 /** A working-day range, saved as "2-4" ("3" means 3-3). Read it with getDayRange(). */
 function dayRange(raw) {
@@ -204,6 +259,25 @@ export const SETTINGS = [
     type: "int",
     defaultValue: SYNC_STALE_HOURS,
     parse: intBetween(0, 720),
+  },
+  ...FEE_SETTINGS,
+  {
+    key: "gateway_fee_pct",
+    group: "Payment gateway fees (Profit & Loss)",
+    label: "Gateway fee (%)",
+    help: "What ToyyibPay charges on each paid website order, as a percent of the order total. 0 if it's a fixed fee only.",
+    type: "percent",
+    defaultValue: GATEWAY_FEE_PCT,
+    parse: percent,
+  },
+  {
+    key: "gateway_fee_per_order",
+    group: "Payment gateway fees (Profit & Loss)",
+    label: "Gateway fee per order",
+    help: "A fixed charge on each paid website order, e.g. the FPX fee.",
+    type: "money",
+    defaultValue: GATEWAY_FEE_PER_ORDER,
+    parse: money,
   },
   {
     key: "orderHoldMinutes",

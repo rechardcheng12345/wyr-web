@@ -1,5 +1,5 @@
-import { History, Loader2, RotateCcw, Search, Tag, X } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { Download, FileSpreadsheet, History, Info, Loader2, RotateCcw, Search, Tag, X } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -7,9 +7,10 @@ import { Input } from "@/components/ui/input";
 import { Pagination, usePagination } from "@/components/Pagination";
 import { cn } from "@/lib/utils";
 import { FormField, Select } from "../components/FormField";
+import { Modal } from "../components/Modal";
 import { PageHeader } from "../components/PageHeader";
 import { formatDate, formatNumber, formatRM } from "../format";
-import { getItemCosting, listCostingItems } from "../services/costingService";
+import { downloadOpeningSheet, getItemCosting, importOpeningSheet, listCostingItems } from "../services/costingService";
 
 const EXTRA_FIELDS = [
   { key: "labor", label: "Labor" },
@@ -43,13 +44,35 @@ export function CostingPage() {
   const [error, setError] = useState("");
   const [form, setForm] = useState(INITIAL);
   const set = (k) => (e) => setForm((f) => ({ ...f, [k]: e.target.value }));
+  const [startedAt, setStartedAt] = useState(null);
+  const [reload, setReload] = useState(0);
+  const [sheetFile, setSheetFile] = useState(null);
+  const [downloading, setDownloading] = useState(false);
+  const [notice, setNotice] = useState("");
+  const sheetInput = useRef(null);
+  const ledgerPaging = usePagination(detail?.ledger ?? [], { defaultPageSize: 10 });
 
   useEffect(() => {
     listCostingItems()
-      .then(setItems)
+      .then((d) => {
+        setItems(d.items);
+        setStartedAt(d.startedAt);
+      })
       .catch((err) => setError(err.message))
       .finally(() => setItemsLoading(false));
-  }, []);
+  }, [reload]);
+
+  async function onDownloadSheet() {
+    setDownloading(true);
+    setError("");
+    try {
+      await downloadOpeningSheet();
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setDownloading(false);
+    }
+  }
 
   useEffect(() => {
     if (!variantId) {
@@ -63,7 +86,7 @@ export function CostingPage() {
       .then((d) => {
         if (cancelled) return;
         setDetail(d);
-        const start = d.summary.avgUnitCost ?? d.summary.lastUnitCost;
+        const start = d.costing.avgCost ?? d.summary.avgUnitCost ?? d.summary.lastUnitCost;
         setForm((f) => ({ ...f, goods: start == null ? "" : String(start) }));
       })
       .catch((err) => !cancelled && setError(err.message))
@@ -71,7 +94,7 @@ export function CostingPage() {
     return () => {
       cancelled = true;
     };
-  }, [variantId]);
+  }, [variantId, reload]);
 
   const filteredItems = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -101,23 +124,76 @@ export function CostingPage() {
     <>
       <PageHeader
         title="Costing Calculation"
-        description="Pick an item to start from its average purchase price, then add your other costs to get the landed unit cost and a selling price."
+        description="Each item's moving average cost, from the opening cost sheet and received purchases. Pick an item to see its cost history and work out a selling price."
         actions={
-          <Button
-            variant="outline"
-            onClick={() => {
-              setForm(INITIAL);
-              setVariantId("");
-              setSearch("");
-            }}
-          >
-            <RotateCcw />
-            Reset
-          </Button>
+          <>
+            <Button variant="outline" onClick={onDownloadSheet} disabled={downloading}>
+              {downloading ? <Loader2 className="animate-spin" /> : <Download />}
+              Cost sheet
+            </Button>
+            <Button variant="outline" onClick={() => sheetInput.current.click()}>
+              <FileSpreadsheet />
+              Upload cost sheet
+            </Button>
+            <input
+              ref={sheetInput}
+              type="file"
+              accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+              className="sr-only"
+              tabIndex={-1}
+              onChange={(e) => {
+                const file = e.target.files?.[0];
+                e.target.value = "";
+                if (file) {
+                  setNotice("");
+                  setSheetFile(file);
+                }
+              }}
+            />
+            <Button
+              variant="outline"
+              onClick={() => {
+                setForm(INITIAL);
+                setVariantId("");
+                setSearch("");
+              }}
+            >
+              <RotateCcw />
+              Reset
+            </Button>
+          </>
         }
       />
 
+      {notice && (
+        <p role="status" className="mb-4 rounded-md bg-emerald-50 px-3 py-2 text-sm text-emerald-700">
+          {notice}
+        </p>
+      )}
       {error && <p className="text-destructive mb-4 rounded-md bg-red-50 px-3 py-2 text-sm">{error}</p>}
+      {!itemsLoading && !startedAt && (
+        <div className="border-primary/30 bg-accent/40 mb-6 flex gap-3 rounded-lg border px-4 py-3 text-sm">
+          <Info className="text-primary mt-0.5 size-4 shrink-0" />
+          <div>
+            <p className="font-semibold">Costing hasn't started yet</p>
+            <p className="text-muted-foreground mt-0.5">
+              Download the cost sheet, fill in each item's unit cost (copy them from your Google Sheet) and check the quantities, then upload it. From then on every
+              purchase updates the average and every sale, on any channel, is costed. Sales before the upload aren't costed. Website stock is never changed here.
+            </p>
+          </div>
+        </div>
+      )}
+      {sheetFile && (
+        <CostSheetDialog
+          file={sheetFile}
+          onClose={() => setSheetFile(null)}
+          onApplied={(message) => {
+            setSheetFile(null);
+            setNotice(message);
+            setReload((n) => n + 1);
+          }}
+        />
+      )}
 
       <Card className="mb-6">
         <CardContent className="p-5">
@@ -133,7 +209,7 @@ export function CostingPage() {
                 {filteredItems.map((i) => (
                   <option key={i.variantId} value={i.variantId}>
                     {itemLabel(i)} · {i.sku}
-                    {i.avgUnitCost != null ? ` · avg ${rm4(i.avgUnitCost)}` : ""}
+                    {i.movingAvg != null ? ` · avg ${rm4(i.movingAvg)}` : i.digital ? " · digital, no cost" : ""}
                   </option>
                 ))}
               </Select>
@@ -157,6 +233,8 @@ export function CostingPage() {
         </div>
       )}
 
+      {detail && !detailLoading && detail.costing.startedAt && <CostLedgerCard detail={detail} paging={ledgerPaging} />}
+
       {detail && !detailLoading && (
         <Card className="mb-6">
           <CardContent className="p-5">
@@ -177,18 +255,18 @@ export function CostingPage() {
 
             {s.receivedQty === 0 ? (
               <p className="bg-muted/50 text-muted-foreground mt-4 rounded-lg px-4 py-3 text-sm">
-                No received purchases for this item yet{s.onOrderQty ? ` (${formatNumber(s.onOrderQty)} on order)` : ""}. Enter the goods cost below, or{" "}
+                No goods received for this item yet{s.onOrderQty ? ` (${formatNumber(s.onOrderQty)} paid, on the way)` : ""}. Enter the goods cost below, or{" "}
                 <Link to="/system/purchasing" className="text-primary font-medium hover:underline">
-                  record a purchase order
+                  record a purchase
                 </Link>{" "}
                 and receive it.
               </p>
             ) : (
               <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-                <Metric label="Average goods price" value={rm4(s.avgUnitCost)} hint={`Weighted over ${formatNumber(s.receivedQty)} pcs · ${s.poCount} PO${s.poCount === 1 ? "" : "s"}`} highlight />
-                <Metric label="Last price paid" value={rm4(s.lastUnitCost)} hint={`${s.lastSupplier} · ${formatDate(s.lastDate)}`} />
-                <Metric label="Lowest / highest" value={`${rm4(s.minUnitCost)} / ${rm4(s.maxUnitCost)}`} hint="Per piece" />
-                <Metric label="Total spent" value={formatRM(s.totalSpend)} hint={s.onOrderQty ? `${formatNumber(s.onOrderQty)} more pcs on order` : "Received POs"} />
+                <Metric label="Average landed cost" value={rm4(s.avgUnitCost)} hint={`All ${formatNumber(s.receivedQty)} pcs ever received · ${s.poCount} purchase${s.poCount === 1 ? "" : "s"}`} highlight />
+                <Metric label="Last landed cost" value={rm4(s.lastUnitCost)} hint={`${s.lastSupplier} · ${formatDate(s.lastDate)}`} />
+                <Metric label="Lowest / highest" value={`${rm4(s.minUnitCost)} / ${rm4(s.maxUnitCost)}`} hint="Landed, per piece" />
+                <Metric label="Total landed" value={formatRM(s.totalSpend)} hint={s.onOrderQty ? `${formatNumber(s.onOrderQty)} more pcs paid, on the way` : "Goods received"} />
               </div>
             )}
 
@@ -198,7 +276,7 @@ export function CostingPage() {
                   <thead className="bg-muted/60 text-muted-foreground text-left text-xs font-semibold tracking-wide uppercase">
                     <tr>
                       <th className="px-3 py-2">Date</th>
-                      <th className="px-3 py-2">PO</th>
+                      <th className="px-3 py-2">Purchase</th>
                       <th className="px-3 py-2">Supplier</th>
                       <th className="px-3 py-2">Status</th>
                       <th className="px-3 py-2 text-right">Qty</th>
@@ -214,7 +292,7 @@ export function CostingPage() {
                         <td className="px-3 py-2">{h.supplier}</td>
                         <td className="px-3 py-2">
                           <span className={cn("rounded-md px-2 py-0.5 text-xs font-medium", h.status === "received" ? "bg-emerald-50 text-emerald-700" : "bg-blue-50 text-blue-700")}>
-                            {h.status === "received" ? "Received" : "On order (not averaged)"}
+                            {h.status === "received" ? "Received" : "Paid, on the way (not averaged)"}
                           </span>
                         </td>
                         <td className="px-3 py-2 text-right tabular-nums">{formatNumber(h.qty)}</td>
@@ -238,11 +316,16 @@ export function CostingPage() {
             <div className="grid gap-4 sm:grid-cols-2">
               <FormField label="Goods cost per piece (RM)" htmlFor="goods" className="sm:col-span-2">
                 <Input id="goods" type="number" min="0" step="0.0001" inputMode="decimal" placeholder="0.00" value={form.goods} onChange={set("goods")} />
-                {s && (s.avgUnitCost != null || s.lastUnitCost != null) && (
+                {s && (detail.costing.avgCost != null || s.avgUnitCost != null || s.lastUnitCost != null) && (
                   <div className="mt-1 flex flex-wrap gap-2">
+                    {detail.costing.avgCost != null && (
+                      <QuickFill active={toNum(form.goods) === detail.costing.avgCost} onClick={() => setForm((f) => ({ ...f, goods: String(detail.costing.avgCost) }))}>
+                        Use cost now {rm4(detail.costing.avgCost)}
+                      </QuickFill>
+                    )}
                     {s.avgUnitCost != null && (
                       <QuickFill active={toNum(form.goods) === s.avgUnitCost} onClick={() => setForm((f) => ({ ...f, goods: String(s.avgUnitCost) }))}>
-                        Use average {rm4(s.avgUnitCost)}
+                        Use purchase average {rm4(s.avgUnitCost)}
                       </QuickFill>
                     )}
                     {s.lastUnitCost != null && (
@@ -354,5 +437,215 @@ function QuickFill({ active, onClick, children }) {
     >
       {children}
     </button>
+  );
+}
+
+const SOURCE_LABELS = {
+  opening: "Opening cost",
+  adjustment: "Cost sheet",
+  purchase: "Purchase",
+  website: "Website order",
+  marketplace: "Marketplace order",
+  b2b: "Delivery order",
+};
+
+function CostLedgerCard({ detail, paging }) {
+  const c = detail.costing;
+  const missing = detail.ledger.filter((m) => m.qty < 0 && m.unitCost == null).length;
+  return (
+    <Card className="mb-6">
+      <CardContent className="p-5">
+        <h2 className="flex items-center gap-2 font-semibold">
+          <History className="text-muted-foreground size-4" />
+          Cost now
+        </h2>
+        <p className="text-muted-foreground mt-0.5 text-sm">Counted only to value stock and cost each sale. It isn't the website's stock, which comes from BigSeller.</p>
+        <div className="mt-4 grid gap-3 sm:grid-cols-3">
+          <Metric label="Average cost per piece" value={c.avgCost == null ? "No cost yet" : rm4(c.avgCost)} hint="Moving average: what the next sale costs" highlight />
+          <Metric label="Pieces counted" value={formatNumber(c.qty)} hint={c.qty < 0 ? "Below zero: sales recorded before a purchase" : "Opening sheet + purchases − sales"} />
+          <Metric label="Stock value" value={c.value == null ? "—" : formatRM(c.value)} hint="Pieces × average cost" />
+        </div>
+        {missing > 0 && (
+          <p className="mt-3 rounded-md bg-amber-50 px-3 py-2 text-sm text-amber-800">
+            {missing} sale{missing === 1 ? "" : "s"} below had no cost because the item had none yet. Add its cost to the cost sheet; later sales use it.
+          </p>
+        )}
+        {detail.ledger.length === 0 ? (
+          <p className="bg-muted/50 text-muted-foreground mt-4 rounded-lg px-4 py-3 text-sm">Nothing recorded for this item since costing started.</p>
+        ) : (
+          <div className="mt-4 overflow-x-auto rounded-lg border">
+            <table className="w-full text-sm">
+              <thead className="bg-muted/60 text-muted-foreground text-left text-xs font-semibold tracking-wide uppercase">
+                <tr>
+                  <th className="px-3 py-2">When</th>
+                  <th className="px-3 py-2">What</th>
+                  <th className="px-3 py-2 text-right">Pieces</th>
+                  <th className="px-3 py-2 text-right">Cost / pc</th>
+                  <th className="px-3 py-2 text-right">Value</th>
+                  <th className="px-3 py-2 text-right">Left</th>
+                  <th className="px-3 py-2 text-right">Average after</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y">
+                {paging.pageRows.map((m) => (
+                  <tr key={m.id}>
+                    <td className="px-3 py-2 whitespace-nowrap">{new Date(m.at).toLocaleString("en-MY", { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" })}</td>
+                    <td className="px-3 py-2">
+                      {SOURCE_LABELS[m.source] ?? m.source}
+                      {m.ref && <span className="text-muted-foreground ml-1 font-mono text-xs">{m.ref}</span>}
+                      {m.note && m.note !== m.ref && <span className="text-muted-foreground block text-xs">{m.note}</span>}
+                    </td>
+                    <td className={cn("px-3 py-2 text-right tabular-nums", m.qty < 0 ? "text-red-700" : "text-emerald-700")}>
+                      {m.qty > 0 ? "+" : ""}
+                      {formatNumber(m.qty)}
+                    </td>
+                    <td className="px-3 py-2 text-right tabular-nums">{m.unitCost == null ? <span className="text-amber-700">no cost</span> : rm4(m.unitCost)}</td>
+                    <td className="px-3 py-2 text-right tabular-nums">{m.unitCost == null ? "—" : formatRM(Math.abs(m.qty) * m.unitCost)}</td>
+                    <td className="px-3 py-2 text-right tabular-nums">{formatNumber(m.qtyAfter)}</td>
+                    <td className="px-3 py-2 text-right tabular-nums">{rm4(m.avgAfter)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            <Pagination {...paging} className="border-t px-3 py-2.5" />
+          </div>
+        )}
+      </CardContent>
+    </Card>
+  );
+}
+
+const plural = (n, word) => `${formatNumber(n)} ${word}${n === 1 ? "" : "s"}`;
+const cost4 = (n) => (n == null ? "none" : rm4(n));
+
+function CostSheetDialog({ file, onClose, onApplied }) {
+  const [plan, setPlan] = useState(null);
+  const [busy, setBusy] = useState(true);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    importOpeningSheet(file, false)
+      .then(setPlan)
+      .catch((err) => setError(err.message))
+      .finally(() => setBusy(false));
+  }, [file]);
+
+  async function onApply() {
+    setBusy(true);
+    setError("");
+    try {
+      const result = await importOpeningSheet(file, true);
+      if (!result.applied) {
+        setPlan(result);
+        setBusy(false);
+        return;
+      }
+      onApplied(
+        `Saved costs for ${plural(result.changes.length, "item")} from ${file.name}.${plan.startedAt ? "" : " Costing has started: purchases and sales from now on are costed."}`,
+      );
+    } catch (err) {
+      setError(err.message);
+      setBusy(false);
+    }
+  }
+
+  const changes = plan?.changes ?? [];
+  return (
+    <Modal
+      open
+      onClose={onClose}
+      title={plan && !plan.startedAt ? "Upload opening costs" : "Upload cost sheet"}
+      className="sm:max-w-3xl"
+      footer={
+        <>
+          <Button variant="outline" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button onClick={onApply} disabled={busy || !plan || plan.errorCount > 0 || changes.length === 0}>
+            {busy && plan && <Loader2 className="animate-spin" />}
+            {plan && !plan.startedAt ? `Start costing with ${plural(changes.length, "item")}` : `Save ${plural(changes.length, "change")}`}
+          </Button>
+        </>
+      }
+    >
+      <p className="text-muted-foreground mb-3 text-sm">{file.name}</p>
+      {busy && !plan && (
+        <p className="flex items-center gap-2 text-sm">
+          <Loader2 className="size-4 animate-spin" />
+          Reading the sheet…
+        </p>
+      )}
+      {error && <p className="text-destructive rounded-md bg-red-50 px-3 py-2 text-sm">{error}</p>}
+      {plan && (
+        <div className="flex flex-col gap-4 text-sm">
+          {plan.errorCount > 0 && (
+            <div className="rounded-md bg-red-50 px-3 py-2 text-red-800">
+              <p className="font-semibold">Fix {plural(plan.errorCount, "problem")} in the sheet and upload it again. Nothing has been saved.</p>
+              <ul className="mt-1 list-disc pl-5">
+                {plan.errors.map((e, i) => (
+                  <li key={i}>
+                    Row {e.row}
+                    {e.sku ? ` (${e.sku})` : ""}: {e.message}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+          {!plan.startedAt && plan.errorCount === 0 && (
+            <p>
+              Saving sets each item's quantity and average cost, and starts costing. Sales from before now aren't costed: their pieces are already out of the quantities
+              here. Saving again later corrects costs and quantities.
+            </p>
+          )}
+          {plan.startedAt && plan.errorCount === 0 && changes.length > 0 && (
+            <p>Saving replaces these items' quantity and average cost. Past sales keep the cost they had.</p>
+          )}
+          {plan.errorCount === 0 && changes.length === 0 && <p>No changes: the sheet matches what is already saved.</p>}
+          {(plan.missingCost.length > 0 || plan.notInSheet.length > 0) && (
+            <div className="rounded-md bg-amber-50 px-3 py-2 text-amber-900">
+              <p className="font-semibold">
+                {plural(plan.missingCost.length + plan.notInSheet.length, "item")} still {plan.missingCost.length + plan.notInSheet.length === 1 ? "has" : "have"} no cost
+              </p>
+              <p className="mt-0.5">Their sales are marked "no cost" until you add one, in another upload or by receiving a purchase.</p>
+              <p className="mt-1 text-xs">
+                {[...plan.missingCost, ...plan.notInSheet]
+                  .slice(0, 12)
+                  .map((m) => m.sku)
+                  .join(", ")}
+                {plan.missingCost.length + plan.notInSheet.length > 12 ? ", …" : ""}
+              </p>
+            </div>
+          )}
+          {changes.length > 0 && (
+            <div className="max-h-80 overflow-auto rounded-md border">
+              <table className="w-full">
+                <thead className="bg-muted/60 text-muted-foreground sticky top-0 text-left text-xs font-semibold uppercase">
+                  <tr>
+                    <th className="px-3 py-2">Item</th>
+                    <th className="px-3 py-2 text-right">Pieces</th>
+                    <th className="px-3 py-2 text-right">Unit cost</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y">
+                  {changes.map((c) => (
+                    <tr key={c.variantId}>
+                      <td className="px-3 py-1.5">
+                        <span className="font-mono text-xs">{c.sku}</span>
+                        <span className="text-muted-foreground block truncate text-xs">{c.name}</span>
+                      </td>
+                      <td className="px-3 py-1.5 text-right whitespace-nowrap tabular-nums">
+                        {c.qtyFrom === c.qtyTo ? formatNumber(c.qtyTo) : `${formatNumber(c.qtyFrom)} → ${formatNumber(c.qtyTo)}`}
+                        {c.bigseller != null && c.bigseller !== c.qtyTo && <span className="text-muted-foreground block text-xs">BigSeller {formatNumber(c.bigseller)}</span>}
+                      </td>
+                      <td className="px-3 py-1.5 text-right whitespace-nowrap tabular-nums">{c.costFrom === c.costTo ? cost4(c.costTo) : `${cost4(c.costFrom)} → ${cost4(c.costTo)}`}</td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+          )}
+        </div>
+      )}
+    </Modal>
   );
 }

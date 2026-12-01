@@ -1,5 +1,6 @@
 import { DB_CONFIG_HELP, MISSING_DB_VARS } from "./env.js";
 import { createApp } from "./app.js";
+import { startCostingJob } from "./costing.js";
 import { ADMIN_LOGIN_DISABLED, USING_RANDOM_SESSION_SECRET } from "./auth.js";
 import { startExpireOrdersJob } from "./jobs/expire-orders.js";
 import { paymentMode } from "./payments/index.js";
@@ -30,5 +31,6 @@ function start() {
     if (USING_RANDOM_SESSION_SECRET) console.warn("SESSION_SECRET not set: admin sessions end whenever the server restarts.");
     startExpireOrdersJob();
     startSyncHealthJob();
+    startCostingJob();
   });
 }

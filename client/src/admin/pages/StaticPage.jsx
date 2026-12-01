@@ -14,6 +14,7 @@ const asText = (v) => (v == null ? "" : String(v));
 function displayDefault(s) {
   if (s.type === "money") return s.defaultValue == null ? "(off)" : formatRM(s.defaultValue);
   if (s.type === "select") return s.options.find((o) => o.value === s.defaultValue)?.label ?? s.defaultValue;
+  if (s.type === "percent") return `${s.defaultValue}%`;
   return asText(s.defaultValue) || "(empty)";
 }
 
@@ -69,8 +70,8 @@ export function StaticPage() {
   return (
     <form onSubmit={onSave}>
       <PageHeader
-        title="Static"
-        description="Fixed values the shop uses: shipping fees, checkout, contact details and what quotations, invoices and delivery orders print."
+        title="Settings"
+        description="Fixed values the shop uses: shipping fees, checkout, marketplace fee estimates, contact details and what quotations, invoices and delivery orders print."
         actions={
           <>
             <Button type="button" variant="outline" disabled={!changed.length || saving} onClick={() => apply(settings)}>
@@ -160,6 +161,14 @@ function SettingInput({ setting: s, value, onChange, dirty }) {
           onChange={onChange}
           className={cn("rounded-l-none", ring)}
         />
+      </div>
+    );
+  }
+  if (s.type === "percent") {
+    return (
+      <div className="flex items-center">
+        <Input id={s.key} type="number" min="0" max="100" step="0.01" inputMode="decimal" value={value} onChange={onChange} className={cn("rounded-r-none", ring)} />
+        <span className="bg-muted text-muted-foreground border-input flex h-9 items-center rounded-r-md border border-l-0 px-3 text-sm">%</span>
       </div>
     );
   }

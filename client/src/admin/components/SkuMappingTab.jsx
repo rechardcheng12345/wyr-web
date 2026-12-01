@@ -9,11 +9,17 @@ import { createMapping, deleteMapping, listMappings, updateMapping } from "../se
 import { Select } from "./FormField";
 
 const PLATFORM_LABELS = { shopee: "Shopee", lazada: "Lazada", tiktok: "TikTok" };
+// The select value for a SKU that sells no stock (a cloning service, a review package).
+const NO_STOCK = "nostock";
+
+/** The request body for a mapping's target: a variant and pack size, or no stock. */
+const target = (variantId, packQty) => (variantId === NO_STOCK ? { noStock: true } : { variantId: Number(variantId), packQty: Number(packQty) });
 
 function VariantSelect({ variants, value, onChange, ...props }) {
   return (
     <Select value={value} onChange={(e) => onChange(e.target.value)} className="bg-white" {...props}>
       <option value="">Pick a product variant…</option>
+      <option value={NO_STOCK}>No stock: a service or package, never costed</option>
       {variants.map((v) => (
         <option key={v.id} value={v.id}>
           {v.sku} · {[v.productName, v.name].filter(Boolean).join(" / ").slice(0, 80)}
@@ -24,10 +30,11 @@ function VariantSelect({ variants, value, onChange, ...props }) {
 }
 
 function MappingRow({ m, variants, onSaved, onError }) {
-  const [variantId, setVariantId] = useState(String(m.variantId));
+  const saved = m.noStock ? NO_STOCK : String(m.variantId);
+  const [variantId, setVariantId] = useState(saved);
   const [packQty, setPackQty] = useState(String(m.packQty));
   const [busy, setBusy] = useState(false);
-  const dirty = variantId !== String(m.variantId) || packQty !== String(m.packQty);
+  const dirty = variantId !== saved || (variantId !== NO_STOCK && packQty !== String(m.packQty));
 
   const run = async (fn) => {
     setBusy(true);
@@ -52,11 +59,11 @@ function MappingRow({ m, variants, onSaved, onError }) {
         <VariantSelect variants={variants} value={variantId} onChange={setVariantId} aria-label="Product variant" />
       </td>
       <td className="px-4 py-2.5">
-        <Input type="number" min="1" value={packQty} onChange={(e) => setPackQty(e.target.value)} className="w-20 bg-white" aria-label="Pack size" />
+        <Input type="number" min="1" value={variantId === NO_STOCK ? "1" : packQty} disabled={variantId === NO_STOCK} onChange={(e) => setPackQty(e.target.value)} className="w-20 bg-white" aria-label="Pack size" />
       </td>
       <td className="px-4 py-2.5 text-right whitespace-nowrap">
         {(dirty || m.needsReview) && (
-          <Button size="sm" disabled={busy || !variantId} onClick={() => run(() => updateMapping(m.id, { variantId: Number(variantId), packQty: Number(packQty) }))}>
+          <Button size="sm" disabled={busy || !variantId} onClick={() => run(() => updateMapping(m.id, target(variantId, packQty)))}>
             <Check />
             {dirty ? "Save" : "Confirm"}
           </Button>
@@ -88,7 +95,7 @@ function AddMapping({ platforms, variants, preset, onSaved, onError }) {
     e.preventDefault();
     setBusy(true);
     try {
-      await createMapping({ ...form, variantId: Number(form.variantId), packQty: Number(form.packQty) });
+      await createMapping({ platform: form.platform, platformSku: form.platformSku, ...target(form.variantId, form.packQty) });
       setForm((f) => ({ ...f, platformSku: "", variantId: "", packQty: "1" }));
       await onSaved();
     } catch (err) {
@@ -120,7 +127,15 @@ function AddMapping({ platforms, variants, preset, onSaved, onError }) {
       </label>
       <label className="text-sm">
         <span className="mb-1 block font-medium">Pack size</span>
-        <Input type="number" min="1" value={form.packQty} onChange={(e) => set("packQty")(e.target.value)} className="bg-white" aria-label="Pack size" />
+        <Input
+          type="number"
+          min="1"
+          value={form.variantId === NO_STOCK ? "1" : form.packQty}
+          disabled={form.variantId === NO_STOCK}
+          onChange={(e) => set("packQty")(e.target.value)}
+          className="bg-white"
+          aria-label="Pack size"
+        />
       </label>
       <Button type="submit" disabled={busy}>
         <Plus />
@@ -163,7 +178,7 @@ export function SkuMappingTab({ onChanged }) {
       (m) =>
         (!platform || m.platform === platform) &&
         (!reviewOnly || m.needsReview) &&
-        (!q || m.platformSku.toLowerCase().includes(q) || m.variantSku.toLowerCase().includes(q) || m.productName.toLowerCase().includes(q)),
+        (!q || m.platformSku.toLowerCase().includes(q) || m.variantSku?.toLowerCase().includes(q) || m.productName?.toLowerCase().includes(q) || (m.noStock && "no stock".includes(q))),
     );
   }, [data, search, platform, reviewOnly]);
 
@@ -176,15 +191,16 @@ export function SkuMappingTab({ onChanged }) {
   return (
     <>
       <p className="text-muted-foreground mb-4 text-sm">
-        Each marketplace SKU has to point at one product variant, so an order on Shopee, Lazada or TikTok takes the right pieces off the shelf. A pack SKU (for example a pack of 3)
-        counts as that many pieces. A marketplace SKU that is the same as our own SKU needs no mapping.
+        Each marketplace SKU has to point at one product variant, so an order on Shopee, Lazada or TikTok counts towards the right product's sales and cost. A pack SKU (for
+        example a pack of 3) counts as that many pieces. A listing that sells no stock, such as the cloning service or a review package, is mapped as "No stock": its sales
+        count, with no cost. A marketplace SKU that is the same as our own SKU needs no mapping. Marketplace orders never change website stock, which comes from BigSeller.
       </p>
       {error && <p className="text-destructive mb-4 rounded-md bg-red-50 px-3 py-2 text-sm">{error}</p>}
 
       {data.unmatched.length > 0 && (
         <div className="mb-6 rounded-xl border border-red-200 bg-red-50 p-4" data-testid="unmatched">
           <p className="mb-2 text-sm font-semibold text-red-900">
-            {data.unmatched.length} unknown SKU{data.unmatched.length === 1 ? "" : "s"} in marketplace orders: no stock was taken for these
+            {data.unmatched.length} unknown SKU{data.unmatched.length === 1 ? "" : "s"} in marketplace orders: their sales aren't counted against any product yet
           </p>
           <ul className="space-y-1.5 text-sm">
             {data.unmatched.map((u) => (
@@ -245,7 +261,7 @@ export function SkuMappingTab({ onChanged }) {
                   </td>
                 </tr>
               ) : (
-                paging.pageRows.map((m) => <MappingRow key={`${m.id}-${m.variantId}-${m.packQty}-${m.needsReview}`} m={m} variants={data.variants} onSaved={saved} onError={setError} />)
+                paging.pageRows.map((m) => <MappingRow key={`${m.id}-${m.variantId}-${m.packQty}-${m.needsReview}-${m.noStock}`} m={m} variants={data.variants} onSaved={saved} onError={setError} />)
               )}
             </tbody>
           </table>

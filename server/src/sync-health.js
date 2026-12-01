@@ -16,7 +16,7 @@ export async function syncHealth(now = new Date()) {
     prisma.inventory.aggregate({ _max: { syncedAt: true } }),
     prisma.marketplaceOrder.aggregate({ _max: { updatedAt: true } }),
     prisma.marketplaceOrder.count(),
-    prisma.marketplaceOrderItem.count({ where: { variantId: null } }),
+    prisma.marketplaceOrderItem.count({ where: { variantId: null, noStock: false } }),
     prisma.inventory.count({ where: { available: { lt: 0 } } }),
   ]);
   const lastStockSyncAt = stock._max.syncedAt ?? null;

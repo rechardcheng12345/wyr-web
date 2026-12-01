@@ -17,6 +17,14 @@ const PRESETS = [
 ];
 
 const SERIES = "var(--primary)";
+// Revenue by channel (server/src/pnl.js).
+const CHANNELS = [
+  { key: "website", label: "Website", color: "var(--primary)" },
+  { key: "shopee", label: "Shopee", color: "#F38800" },
+  { key: "lazada", label: "Lazada", color: "#6366F1" },
+  { key: "tiktok", label: "TikTok", color: "#0F172A" },
+  { key: "b2b", label: "B2B invoices", color: "#10B981" },
+];
 const GRID = "var(--border)";
 const AXIS_TICK = { fill: "var(--muted-foreground)", fontSize: 12 };
 
@@ -30,10 +38,20 @@ const shortRM = (v) => (v >= 1000 ? `RM${(v / 1000).toFixed(v >= 10000 ? 0 : 1)}
 
 function ChartTooltip({ active, payload, label, labelFormat = (l) => l }) {
   if (!active || !payload?.length) return null;
+  const total = payload.reduce((s, p) => s + (p.value ?? 0), 0);
   return (
     <div className="bg-card rounded-lg border px-3 py-2 text-xs shadow-md">
       <p className="text-muted-foreground">{labelFormat(label)}</p>
-      <p className="mt-0.5 text-sm font-semibold tabular-nums">{formatRM(payload[0].value)}</p>
+      <p className="mt-0.5 text-sm font-semibold tabular-nums">{formatRM(total)}</p>
+      {payload.length > 1 &&
+        payload
+          .filter((p) => p.value)
+          .map((p) => (
+            <p key={p.dataKey} className="mt-0.5 flex items-center gap-1.5 tabular-nums">
+              <span className="inline-block size-2 rounded-full" style={{ background: p.color }} />
+              {CHANNELS.find((c) => c.key === p.dataKey)?.label} {formatRM(p.value)}
+            </p>
+          ))}
     </div>
   );
 }
@@ -55,7 +73,7 @@ export function SalesPage() {
 
   return (
     <>
-      <PageHeader title="Sales Performance" description={`${formatDate(range.from)} – ${formatDate(range.to)}`} />
+      <PageHeader title="Sales Performance" description={`Website, Shopee, Lazada, TikTok and B2B invoices · ${formatDate(range.from)} – ${formatDate(range.to)}`} />
 
       <div className="mb-6 flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center">
         <div className="bg-card inline-flex w-fit rounded-lg border p-1">
@@ -80,26 +98,43 @@ export function SalesPage() {
       </div>
 
       <div className="grid gap-4 sm:grid-cols-3">
-        <StatCard label="Revenue" hint="Paid orders, incl. shipping" icon={DollarSign} value={data ? formatRM(data.revenue) : "…"} />
-        <StatCard label="Orders" icon={ShoppingBag} value={data ? formatNumber(data.orders) : "…"} />
+        <StatCard label="Revenue" hint="All channels; website incl. shipping" icon={DollarSign} value={data ? formatRM(data.revenue) : "…"} />
+        <StatCard label="Orders" hint="Paid website orders, sold marketplace orders, B2B invoices" icon={ShoppingBag} value={data ? formatNumber(data.orders) : "…"} />
         <StatCard label="Avg order value" icon={Receipt} value={data ? formatRM(data.avgOrderValue) : "…"} />
       </div>
+
+      {data && (
+        <Card className="mt-6">
+          <CardContent className="grid gap-4 p-5 sm:grid-cols-5">
+            {CHANNELS.map((c) => {
+              const ch = data.channels.find((x) => x.channel === c.key);
+              const share = data.revenue > 0 ? (ch.revenue / data.revenue) * 100 : 0;
+              return (
+                <div key={c.key}>
+                  <p className="text-muted-foreground flex items-center gap-1.5 text-xs font-medium">
+                    <span className="inline-block size-2 rounded-full" style={{ background: c.color }} />
+                    {c.label}
+                  </p>
+                  <p className="mt-1 font-semibold tabular-nums">{formatRM(ch.revenue)}</p>
+                  <p className="text-muted-foreground text-xs">
+                    {formatNumber(ch.orders)} orders · {share.toFixed(0)}%
+                  </p>
+                </div>
+              );
+            })}
+          </CardContent>
+        </Card>
+      )}
 
       <div className="mt-6 grid gap-6 xl:grid-cols-5">
         <Card className="xl:col-span-3">
           <CardContent className="p-5">
             <h2 className="font-semibold">Revenue over time</h2>
-            <p className="text-muted-foreground text-xs">Daily revenue (RM)</p>
+            <p className="text-muted-foreground text-xs">Daily revenue (RM), stacked by channel</p>
             <div className="mt-4 h-72">
               {data && (
                 <ResponsiveContainer width="100%" height="100%">
                   <AreaChart data={data.revenueByDay} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
-                    <defs>
-                      <linearGradient id="revFill" x1="0" y1="0" x2="0" y2="1">
-                        <stop offset="0%" stopColor={SERIES} stopOpacity={0.18} />
-                        <stop offset="100%" stopColor={SERIES} stopOpacity={0} />
-                      </linearGradient>
-                    </defs>
                     <CartesianGrid vertical={false} stroke={GRID} />
                     <XAxis
                       dataKey="date"
@@ -111,7 +146,9 @@ export function SalesPage() {
                     />
                     <YAxis tick={AXIS_TICK} tickLine={false} axisLine={false} width={56} tickFormatter={shortRM} />
                     <Tooltip content={<ChartTooltip labelFormat={formatDate} />} cursor={{ stroke: "var(--muted-foreground)", strokeDasharray: "3 3" }} />
-                    <Area type="monotone" dataKey="revenue" stroke={SERIES} strokeWidth={2} fill="url(#revFill)" activeDot={{ r: 4, strokeWidth: 2, stroke: "var(--card)" }} />
+                    {CHANNELS.map((c) => (
+                      <Area key={c.key} type="monotone" dataKey={c.key} stackId="rev" stroke={c.color} strokeWidth={1.5} fill={c.color} fillOpacity={0.2} activeDot={{ r: 3, strokeWidth: 2, stroke: "var(--card)" }} />
+                    ))}
                   </AreaChart>
                 </ResponsiveContainer>
               )}
@@ -122,7 +159,7 @@ export function SalesPage() {
         <Card className="xl:col-span-2">
           <CardContent className="p-5">
             <h2 className="font-semibold">Top products</h2>
-            <p className="text-muted-foreground text-xs">By revenue in this period</p>
+            <p className="text-muted-foreground text-xs">By revenue in this period, all channels</p>
             <div className="mt-4 h-72">
               {data && (
                 <ResponsiveContainer width="100%" height="100%">

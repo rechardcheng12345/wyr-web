@@ -1,5 +1,7 @@
+import { Prisma } from "@prisma/client";
 import { Router } from "express";
 import { requireAdmin } from "../auth.js";
+import { costingStartedAt, costSale, itemCosts } from "../costing.js";
 import { prisma } from "../db.js";
 import { MARKETPLACE_SOLD_STATUSES, soldByVariant } from "../sold.js";
 import { safetyBuffer, sellableQty } from "../stock.js";
@@ -21,7 +23,7 @@ function positiveId(raw) {
 }
 
 adminInventoryRouter.get("/", async (_req, res) => {
-  const [variants, lockedItems, mappings, sold, health] = await Promise.all([
+  const [variants, lockedItems, mappings, sold, health, costs, costingSince] = await Promise.all([
     prisma.productVariant.findMany({
       include: {
         inventory: true,
@@ -44,6 +46,8 @@ adminInventoryRouter.get("/", async (_req, res) => {
     prisma.platformSku.findMany({ select: { variantId: true, platform: true, needsReview: true } }),
     soldByVariant({ fresh: true }),
     syncHealth(),
+    itemCosts(),
+    costingStartedAt(),
   ]);
 
   const locked = new Map();
@@ -58,6 +62,7 @@ adminInventoryRouter.get("/", async (_req, res) => {
 
   const mapped = new Map();
   for (const m of mappings) {
+    if (m.variantId == null) continue;
     const entry = mapped.get(m.variantId) ?? { shopee: 0, lazada: 0, tiktok: 0, needsReview: 0 };
     entry[m.platform] += 1;
     if (m.needsReview) entry.needsReview += 1;
@@ -69,6 +74,7 @@ adminInventoryRouter.get("/", async (_req, res) => {
 
   res.json({
     sync: health,
+    costingStartedAt: costingSince,
     items: variants.map((v) => {
       const inv = v.inventory;
       const available = inv?.available ?? 0;
@@ -98,6 +104,10 @@ adminInventoryRouter.get("/", async (_req, res) => {
         syncStatus,
         mappings: map,
         sold: sold(v.id),
+        // Costing ledger (src/costing.js): counted only to value stock, never the website's stock.
+        costQty: costs.get(v.id)?.qty ?? 0,
+        avgCost: costs.get(v.id)?.avgCost ?? null,
+        stockValue: costs.get(v.id)?.value ?? null,
       };
     }),
   });
@@ -114,7 +124,7 @@ adminInventoryRouter.get("/mappings", async (_req, res) => {
       orderBy: [{ needsReview: "desc" }, { platform: "asc" }, { platformSku: "asc" }],
     }),
     prisma.marketplaceOrderItem.findMany({
-      where: { variantId: null },
+      where: { variantId: null, noStock: false },
       select: { sku: true, name: true, qty: true, order: { select: { platform: true, orderNo: true, status: true, orderedAt: true, createdAt: true } } },
       orderBy: { id: "desc" },
       take: 2000,
@@ -143,10 +153,11 @@ adminInventoryRouter.get("/mappings", async (_req, res) => {
       packQty: m.packQty,
       needsReview: Boolean(m.needsReview),
       matchMethod: m.matchMethod,
+      noStock: m.noStock,
       variantId: m.variantId,
-      variantSku: m.variant.sku,
-      variantName: m.variant.variationName,
-      productName: m.variant.product.name,
+      variantSku: m.variant?.sku ?? null,
+      variantName: m.variant?.variationName ?? null,
+      productName: m.variant?.product.name ?? null,
     })),
     unmatched: [...groups.values()],
     variants: variants.map((v) => ({ id: v.id, sku: v.sku, name: v.variationName, productName: v.product.name })),
@@ -164,12 +175,15 @@ async function parseMapping(body, { partial = false } = {}) {
     if (!sku || sku.length > 120) throw new InputError("Marketplace SKU is required (at most 120 characters)");
     data.platformSku = sku;
   }
-  if (!partial || body?.variantId !== undefined) {
+  // A no-stock SKU (a service, a review package) points at no product and is never costed.
+  if (body?.noStock === true) return { ...data, noStock: true, variantId: null, packQty: 1 };
+  if (!partial || body?.variantId !== undefined || body?.noStock === false) {
     const variantId = Number(body?.variantId);
     if (!Number.isInteger(variantId) || !(await prisma.productVariant.findUnique({ where: { id: variantId }, select: { id: true } }))) {
-      throw new InputError("Pick the product variant this SKU belongs to");
+      throw new InputError("Pick the product variant this SKU belongs to, or mark it as selling no stock");
     }
     data.variantId = variantId;
+    data.noStock = false;
   }
   if (!partial || body?.packQty !== undefined) {
     const packQty = Number(body?.packQty ?? 1);
@@ -179,24 +193,23 @@ async function parseMapping(body, { partial = false } = {}) {
   return data;
 }
 
-async function attachUnmatched(platform, platformSku, variantId, packQty) {
-  return prisma.$transaction(async (tx) => {
-    const items = await tx.marketplaceOrderItem.findMany({
-      where: { variantId: null, sku: platformSku, order: { platform } },
-      select: { id: true, qty: true, order: { select: { id: true, orderNo: true, status: true } } },
-    });
-    if (!items.length) return 0;
-    await tx.marketplaceOrderItem.updateMany({ where: { id: { in: items.map((i) => i.id) } }, data: { variantId, packQty } });
-    for (const item of items) {
-      if (!MARKETPLACE_SOLD_STATUSES.includes(item.order.status)) continue;
-      const delta = -(item.qty * packQty);
-      await tx.inventory.upsert({ where: { variantId }, create: { variantId, available: delta }, update: { available: { increment: delta } } });
-      await tx.stockMovement.create({
-        data: { variantId, delta, reason: "marketplace", marketplaceOrderId: item.order.id, note: `${platform} ${item.order.orderNo} ${item.order.status} (SKU mapped)`.slice(0, 255) },
-      });
-    }
-    return items.length;
-  });
+// Links saved order lines with this SKU to the variant (or marks them no-stock), for sold counts and
+// cost, and costs those orders. It never changes stock: website stock comes only from the BigSeller sync.
+async function attachUnmatched(platform, platformSku, variantId, packQty, noStock = false) {
+  const where = { variantId: null, noStock: false, sku: platformSku, order: { platform } };
+  const items = await prisma.marketplaceOrderItem.findMany({ where, select: { orderId: true } });
+  const orderIds = [...new Set(items.map((i) => i.orderId))].sort((a, b) => a - b);
+  if (!orderIds.length) return 0;
+  return prisma.$transaction(
+    async (tx) => {
+      // Lock the orders first, as the sync API does, so a push of one of them waits for this.
+      await tx.$queryRaw`SELECT id FROM marketplace_orders WHERE id IN (${Prisma.join(orderIds)}) ORDER BY id FOR UPDATE`;
+      const { count } = await tx.marketplaceOrderItem.updateMany({ where, data: { variantId, packQty, noStock } });
+      for (const id of orderIds) await costSale(tx, "marketplace", id, `${platform} SKU ${platformSku} mapped`);
+      return count;
+    },
+    { timeout: 60_000 },
+  );
 }
 
 function sendError(res, err) {
@@ -210,7 +223,7 @@ adminInventoryRouter.post("/mappings", async (req, res) => {
   try {
     const data = await parseMapping(req.body);
     const created = await prisma.platformSku.create({ data: { ...data, matchMethod: "manual", needsReview: false } });
-    const attached = await attachUnmatched(data.platform, data.platformSku, data.variantId, data.packQty);
+    const attached = await attachUnmatched(data.platform, data.platformSku, data.variantId, data.packQty, data.noStock);
     res.status(201).json({ id: created.id, attachedItems: attached });
   } catch (err) {
     sendError(res, err);
