@@ -9,7 +9,7 @@ import { Modal } from "../components/Modal";
 import { PageHeader } from "../components/PageHeader";
 import { formatDate, formatNumber, formatRM, localISODate } from "../format";
 import { listStock } from "../services/inventoryService";
-import { cancelPurchaseOrder, deletePurchaseOrder, listPurchaseOrders, receiveGoods, savePurchaseOrder, undoReceipt } from "../services/purchasingService";
+import { cancelPurchaseOrder, deletePurchaseOrder, getFxRate, listPurchaseOrders, receiveGoods, savePurchaseOrder, undoReceipt } from "../services/purchasingService";
 
 // Purchases are recorded when paid (no PO step). Goods then arrive in one or more receipts, each with
 // its own freight and other costs, which set the pieces' landed cost for costing. See
@@ -22,7 +22,20 @@ const STATUS = {
   cancelled: { label: "Cancelled", className: "bg-red-50 text-red-700" },
 };
 
-const CURRENCIES = ["MYR", "CNY", "USD", "HKD", "SGD", "TWD", "EUR"];
+// Where it was bought, and the currency each charges in (the form's default; the user can change it).
+const SOURCES = [
+  { value: "taobao", label: "Taobao", currency: "MYR" },
+  { value: "1688", label: "1688", currency: "CNY" },
+  { value: "other", label: "Other" },
+];
+// RMB is what the purchaser calls it; CNY is the code saved.
+const curLabel = (c) => (c === "CNY" ? "RMB" : c);
+const RATE_STATUS = {
+  live: "today's fetch",
+  cached: "fetched earlier today",
+  stale: "the last rate fetched; today's couldn't be reached",
+  last_purchase: "your last purchase in this currency; no rate could be fetched",
+};
 
 const newKey = () => crypto.randomUUID();
 const emptyLine = () => ({ key: newKey(), variantId: null, sku: "", description: "", qty: "1", unitPrice: "" });
@@ -33,7 +46,7 @@ const toNum = (v) => {
 };
 const round4 = (n) => Math.round(n * 10000) / 10000;
 const rm4 = (n) => (n == null ? "—" : n < 1 ? `RM ${n.toFixed(4)}` : formatRM(n));
-const money = (currency, n) => (currency === "MYR" ? formatRM(n) : `${currency} ${n.toLocaleString("en-MY", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`);
+const money = (currency, n) => (currency === "MYR" ? formatRM(n) : `${curLabel(currency)} ${n.toLocaleString("en-MY", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`);
 const plural = (n, word) => `${formatNumber(n)} ${word}${n === 1 ? "" : "s"}`;
 
 /** Same rule as the server (landedCosts): extra costs spread over the goods in a receipt by value. */
@@ -86,7 +99,17 @@ export function PurchasingPage() {
 
   const columns = [
     { key: "poNumber", header: "Number", className: "font-mono text-xs whitespace-nowrap" },
-    { key: "supplier", header: "Supplier", className: "min-w-40" },
+    {
+      key: "supplier",
+      header: "Supplier",
+      className: "min-w-40",
+      render: (r) => (
+        <>
+          {r.supplier}
+          {r.source && <span className="text-muted-foreground block text-xs">{SOURCES.find((s) => s.value === r.source)?.label ?? r.source}</span>}
+        </>
+      ),
+    },
     { key: "orderDate", header: "Paid on", className: "whitespace-nowrap", render: (r) => formatDate(r.orderDate) },
     { key: "status", header: "Status", render: (r) => <StatusPill status={r.status} /> },
     {
@@ -308,14 +331,40 @@ function ExtraCosts({ costs, setCosts, errors, prefix }) {
   );
 }
 
+/** Where the suggested rate came from, and a way back to it after typing another. */
+function RateNote({ info, current, onUse }) {
+  if (!info) return null;
+  if (info.loading) return <span className="text-muted-foreground text-xs">Looking up the day's rate…</span>;
+  if (info.rate == null)
+    return <span className="text-xs text-amber-800">Couldn't get a rate for this day. Enter the rate you paid (RM for 1 unit).</span>;
+  const day = info.rateDate ? formatDate(info.rateDate) : "";
+  const differs = Math.abs(toNum(current) - info.rate) > 1e-9;
+  return (
+    <span className={cn("text-xs", info.status === "stale" || info.status === "last_purchase" ? "text-amber-800" : "text-muted-foreground")}>
+      Rate {info.rate} for {day}
+      {info.source ? ` from ${info.source}` : ""}
+      {RATE_STATUS[info.status] && info.status !== "live" && info.status !== "cached" ? ` (${RATE_STATUS[info.status]})` : ""}. Change it to the rate you actually paid.
+      {differs && (
+        <button type="button" onClick={() => onUse(info.rate)} className="text-primary ml-1 font-medium hover:underline">
+          Use {info.rate}
+        </button>
+      )}
+    </span>
+  );
+}
+
 const costsBody = (costs) => costs.map(({ label, amount }) => ({ label, amount: amount === "" ? "" : Number(amount) }));
 
 function PurchaseForm({ po, suppliers, onClose, onSaved }) {
   const isNew = !po.id;
   const [supplier, setSupplier] = useState(po.supplier ?? "");
   const [orderDate, setOrderDate] = useState(po.orderDate ?? localISODate());
+  const [source, setSource] = useState(po.source ?? "");
   const [currency, setCurrency] = useState(po.currency ?? "MYR");
   const [exchangeRate, setExchangeRate] = useState(po.exchangeRate && po.currency !== "MYR" ? String(po.exchangeRate) : "");
+  // Once the user types a rate (or opens a saved purchase), the day's rate no longer overwrites it.
+  const [rateTouched, setRateTouched] = useState(Boolean(po.id && po.currency !== "MYR"));
+  const [rateInfo, setRateInfo] = useState(null);
   const [paymentRef, setPaymentRef] = useState(po.paymentRef ?? "");
   const [notes, setNotes] = useState(po.notes ?? "");
   const [lines, setLines] = useState(po.lines?.length ? po.lines.map((l) => ({ ...l, key: newKey(), qty: String(l.qty), unitPrice: String(l.unitPrice) })) : [emptyLine()]);
@@ -347,6 +396,37 @@ function PurchaseForm({ po, suppliers, onClose, onSaved }) {
 
   const foreign = currency !== "MYR";
   const rate = foreign ? toNum(exchangeRate) : 1;
+
+  // The rate for the day paid, from the server (cached per day; falls back when the source is down).
+  useEffect(() => {
+    if (!foreign || !/^[A-Z]{3}$/.test(currency) || !orderDate) {
+      setRateInfo(null);
+      return;
+    }
+    let cancelled = false;
+    setRateInfo({ loading: true });
+    getFxRate(currency, orderDate)
+      .then((info) => {
+        if (cancelled) return;
+        setRateInfo(info);
+        if (!rateTouched && info.rate != null) setExchangeRate(String(info.rate));
+      })
+      .catch(() => !cancelled && setRateInfo({ status: "none" }));
+    return () => {
+      cancelled = true;
+    };
+    // rateTouched is read, not watched: typing a rate mustn't refetch.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [foreign, currency, orderDate]);
+
+  function pickSource(value) {
+    setSource(value);
+    const s = SOURCES.find((x) => x.value === value);
+    if (s?.currency && s.currency !== currency) {
+      setCurrency(s.currency);
+      if (s.currency !== "MYR") setRateTouched(false);
+    }
+  }
   const totalPaid = lines.reduce((s, l) => s + toNum(l.qty) * toNum(l.unitPrice), 0);
   const extras = costs.reduce((s, c) => s + toNum(c.amount), 0);
 
@@ -360,6 +440,7 @@ function PurchaseForm({ po, suppliers, onClose, onSaved }) {
         id: po.id,
         supplier,
         orderDate,
+        source,
         currency,
         exchangeRate: foreign ? (exchangeRate === "" ? null : Number(exchangeRate)) : 1,
         paymentRef,
@@ -408,17 +489,47 @@ function PurchaseForm({ po, suppliers, onClose, onSaved }) {
           <FormField label="Payment reference (optional)" htmlFor="paymentRef">
             <Input id="paymentRef" value={paymentRef} placeholder="e.g. 1688 order no." onChange={(e) => setPaymentRef(e.target.value)} />
           </FormField>
-          <FormField label="Paid in" htmlFor="currency" error={errors.currency}>
-            <Input id="currency" list="currency-list" value={currency} maxLength={3} onChange={(e) => setCurrency(e.target.value.toUpperCase())} />
-            <datalist id="currency-list">
-              {CURRENCIES.map((c) => (
-                <option key={c} value={c} />
+          <FormField label="Bought on" htmlFor="source" error={errors.source}>
+            <Select id="source" value={source} onChange={(e) => pickSource(e.target.value)}>
+              <option value="">Choose…</option>
+              {SOURCES.map((s) => (
+                <option key={s.value} value={s.value}>
+                  {s.label}
+                  {s.currency ? ` (pays in ${curLabel(s.currency)})` : ""}
+                </option>
               ))}
-            </datalist>
+            </Select>
+          </FormField>
+          <FormField label="Paid in" htmlFor="currency" error={errors.currency}>
+            <Select
+              id="currency"
+              value={currency}
+              onChange={(e) => {
+                setCurrency(e.target.value);
+                setRateTouched(false);
+              }}
+            >
+              <option value="MYR">MYR (ringgit)</option>
+              <option value="CNY">RMB (Chinese yuan)</option>
+              {!["MYR", "CNY"].includes(currency) && <option value={currency}>{currency}</option>}
+            </Select>
           </FormField>
           {foreign && (
-            <FormField label={`Rate paid: RM for 1 ${currency || "unit"}`} htmlFor="exchangeRate" error={errors.exchangeRate}>
-              <Input id="exchangeRate" type="number" min="0" step="0.000001" inputMode="decimal" placeholder="e.g. 0.6500" value={exchangeRate} onChange={(e) => setExchangeRate(e.target.value)} />
+            <FormField label={`Rate paid: RM for 1 ${curLabel(currency)}`} htmlFor="exchangeRate" error={errors.exchangeRate} className="lg:col-span-2">
+              <Input
+                id="exchangeRate"
+                type="number"
+                min="0"
+                step="0.000001"
+                inputMode="decimal"
+                placeholder="e.g. 0.6200"
+                value={exchangeRate}
+                onChange={(e) => {
+                  setExchangeRate(e.target.value);
+                  setRateTouched(true);
+                }}
+              />
+              <RateNote info={rateInfo} current={exchangeRate} onUse={(r) => setExchangeRate(String(r))} />
             </FormField>
           )}
         </div>
@@ -596,7 +707,7 @@ function ReceiveDialog({ po, onClose, onDone }) {
       <form id="receive-form" onSubmit={onSubmit} className="flex flex-col gap-5">
         <p className="text-muted-foreground text-sm">
           {po.supplier} · paid {formatDate(po.orderDate)}
-          {po.currency !== "MYR" && ` · ${po.currency} at ${po.exchangeRate} RM`}. Enter what arrived; the rest stays on the way.
+          {po.currency !== "MYR" && ` · paid ${money(po.currency, po.totalPaid)} at RM ${po.exchangeRate} = ${formatRM(po.total)}`}. Enter what arrived; the rest stays on the way.
         </p>
         <FormField label="Arrived on" htmlFor="receivedOn" error={errors.receivedOn} className="sm:max-w-48">
           <Input id="receivedOn" type="date" value={receivedOn} onChange={(e) => setReceivedOn(e.target.value)} />
@@ -700,7 +811,7 @@ function DetailDialog({ po, onClose, onChanged }) {
             {formatDate(po.orderDate)}
           </span>
           <span className="tabular-nums">
-            {po.currency !== "MYR" && `${money(po.currency, po.totalPaid)} at ${po.exchangeRate} = `}
+            {po.currency !== "MYR" && `${money(po.currency, po.totalPaid)} at RM ${po.exchangeRate} per ${curLabel(po.currency)} = `}
             <span className="font-semibold">{formatRM(po.total)}</span>
           </span>
           {po.paymentRef && <span className="text-muted-foreground">Ref {po.paymentRef}</span>}

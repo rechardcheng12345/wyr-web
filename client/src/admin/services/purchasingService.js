@@ -4,6 +4,11 @@ export function listPurchaseOrders() {
   return adminRequest("/api/admin/purchasing");
 }
 
+/** { rate, rateDate, source, status }: MYR per 1 unit of currency on a day, to prefill the rate (server/src/fx.js). */
+export function getFxRate(currency, date) {
+  return adminRequest(`/api/admin/purchasing/fx-rate?${new URLSearchParams({ currency, date })}`);
+}
+
 /** Records a paid purchase (or saves edits to one with nothing received). body.receive receives it all at once. */
 export function savePurchaseOrder(po) {
   return po.id
