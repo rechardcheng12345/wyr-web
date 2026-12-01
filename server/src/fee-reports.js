@@ -354,6 +354,7 @@ export async function applyReport(platform, fileName, config, plan) {
             sellerVoucher: o.parts.sellerVoucher,
             feeOther: o.parts.other,
             feesSource: "report",
+            feesFinal: true,
             ...(mapsPayout && o.payout != null && { payout: o.payout }),
             ...(config.payoutDateCol != null && o.payoutAt && { paidOutAt: o.payoutAt }),
           },

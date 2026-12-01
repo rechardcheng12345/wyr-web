@@ -142,7 +142,33 @@ function parseFinance(raw) {
   }
   if ("payout" in raw) finance.payout = signedMoney(raw.payout, "payout");
   if ("payoutAt" in raw) finance.paidOutAt = timestamp(raw.payoutAt, "payoutAt");
+  const final = feesFinal(raw);
+  if (final !== undefined) finance.feesFinal = final;
+  else if (raw.fees === null) finance.feesFinal = null;
   return finance;
+}
+
+/**
+ * Whether the pushed fees and payout are final (e.g. Shopee escrow after completion) or still estimates:
+ * "feesFinal": true/false, or "feesStatus": "final"/"estimated". null = unknown; undefined = not sent.
+ */
+function feesFinal(raw) {
+  const hasFinal = "feesFinal" in raw;
+  const hasStatus = "feesStatus" in raw;
+  if (!hasFinal && !hasStatus) return undefined;
+  let fromFinal;
+  if (hasFinal) {
+    if (raw.feesFinal !== null && typeof raw.feesFinal !== "boolean") throw new InputError("feesFinal must be true, false or null");
+    fromFinal = raw.feesFinal;
+  }
+  let fromStatus;
+  if (hasStatus) {
+    const s = raw.feesStatus == null ? null : String(raw.feesStatus).trim().toLowerCase();
+    if (s !== null && s !== "final" && s !== "estimated" && s !== "estimate") throw new InputError('feesStatus must be "final", "estimated" or null');
+    fromStatus = s === null ? null : s === "final";
+  }
+  if (hasFinal && hasStatus && fromFinal !== fromStatus) throw new InputError("feesFinal and feesStatus disagree; send one of them");
+  return hasFinal ? fromFinal : fromStatus;
 }
 
 function qty(raw, label, min) {
@@ -222,7 +248,7 @@ const itemKey = (i) => `${i.sku}|${i.name ?? ""}|${i.qty}|${i.unitPrice ?? ""}|$
 function sameFinance(existing, finance) {
   return Object.entries(finance).every(([key, value]) => {
     if (key === "paidOutAt") return (existing.paidOutAt?.getTime() ?? null) === (value?.getTime() ?? null);
-    if (key === "feesSource") return existing.feesSource === value;
+    if (key === "feesSource" || key === "feesFinal") return existing[key] === value;
     return num(existing[key]) === value;
   });
 }
@@ -336,12 +362,173 @@ syncRouter.post("/orders", async (req, res, next) => {
     }
 
     const count = (result) => results.filter((r) => r.result === result).length;
-    if (apply) clearSoldCache();
+    if (apply) {
+      clearSoldCache();
+      await recordRuns(results);
+    }
     res.json({
       dryRun: !apply,
       summary: { created: count("created"), updated: count("updated"), unchanged: count("unchanged"), failed: count("error") },
       unmatchedSkus: [...new Set(results.flatMap((r) => r.unmatched ?? []))],
       orders: results,
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+/**
+ * One sync_runs row per platform in a saved push, with its counts, for GET /status. Orders whose platform
+ * couldn't be read are counted under platform null. Never fails the push.
+ */
+async function recordRuns(results) {
+  const byPlatform = new Map();
+  for (const r of results) {
+    const platform = PLATFORMS[String(r.platform ?? "").trim().toLowerCase()] ?? null;
+    const run = byPlatform.get(platform) ?? { platform, created: 0, updated: 0, unchanged: 0, failed: 0 };
+    if (r.result === "error") run.failed++;
+    else run[r.result]++;
+    byPlatform.set(platform, run);
+  }
+  try {
+    await prisma.syncRun.createMany({ data: [...byPlatform.values()] });
+  } catch (err) {
+    console.error("[sync] could not record the run:", err.message);
+  }
+}
+
+const SYNC_PLATFORMS = ["shopee", "lazada", "tiktok"];
+
+/**
+ * GET /status: per platform, the last push and its counts, orders saved (by status), orders sold whose
+ * fees aren't final yet, and the SKUs pushed that match no product (with how many orders carry them).
+ */
+syncRouter.get("/status", async (_req, res, next) => {
+  try {
+    const [lastRuns, saved, notFinal, unmatched, stock] = await Promise.all([
+      Promise.all(SYNC_PLATFORMS.map((platform) => prisma.syncRun.findFirst({ where: { platform }, orderBy: { id: "desc" } }))),
+      prisma.marketplaceOrder.groupBy({ by: ["platform", "status"], _count: { _all: true } }),
+      prisma.marketplaceOrder.groupBy({
+        by: ["platform"],
+        where: { status: { in: ["paid", "shipped", "completed"] }, OR: [{ feesSource: null }, { feesSource: "sync", feesFinal: { not: true } }] },
+        _count: { _all: true },
+      }),
+      prisma.$queryRaw`
+        SELECT o.platform, i.sku, COUNT(DISTINCT o.id) AS orders, SUM(i.qty) AS qty, MAX(COALESCE(o.ordered_at, o.created_at)) AS lastSeenAt
+        FROM marketplace_order_items i JOIN marketplace_orders o ON o.id = i.order_id
+        WHERE i.variant_id IS NULL AND i.no_stock = false
+        GROUP BY o.platform, i.sku ORDER BY orders DESC`,
+      prisma.inventory.aggregate({ _max: { syncedAt: true } }),
+    ]);
+    const lastFailedRun = await prisma.syncRun.findFirst({ where: { platform: null }, orderBy: { id: "desc" } });
+    res.json({
+      serverTime: new Date(),
+      lastStockSyncAt: stock._max.syncedAt ?? null,
+      platforms: SYNC_PLATFORMS.map((platform, i) => {
+        const run = lastRuns[i];
+        const counts = saved.filter((s) => s.platform === platform);
+        return {
+          platform,
+          lastSyncAt: run?.createdAt ?? null,
+          lastRun: run ? { at: run.createdAt, created: run.created, updated: run.updated, unchanged: run.unchanged, failed: run.failed } : null,
+          ordersSaved: counts.reduce((s, c) => s + c._count._all, 0),
+          byStatus: Object.fromEntries(counts.map((c) => [c.status, c._count._all])),
+          soldWithoutFinalFees: notFinal.find((n) => n.platform === platform)?._count._all ?? 0,
+          unmatchedSkus: unmatched
+            .filter((u) => u.platform === platform)
+            .map((u) => ({ sku: u.sku, orders: Number(u.orders), qty: Number(u.qty), lastSeenAt: u.lastSeenAt })),
+        };
+      }),
+      // Orders whose platform couldn't be read, from the last push that had any.
+      unknownPlatform: lastFailedRun ? { at: lastFailedRun.createdAt, failed: lastFailedRun.failed } : null,
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+const ORDER_LIMIT = 1000;
+
+/**
+ * GET /orders?platform=&since=&status=&orderNo=&limit=&after= : a light list of saved orders, oldest
+ * change first, to check what the site holds. since = changed at or after (ISO time or Unix seconds);
+ * orderNo = comma-separated order numbers (up to 500); after = the "next" cursor from the last page.
+ */
+syncRouter.get("/orders", async (req, res, next) => {
+  try {
+    const q = req.query;
+    const where = {};
+    if (q.platform != null && q.platform !== "") {
+      const platform = PLATFORMS[String(q.platform).trim().toLowerCase()];
+      if (!platform) return void res.status(400).json({ error: "platform must be shopee, lazada or tiktok" });
+      where.platform = platform;
+    }
+    if (q.status != null && q.status !== "") {
+      const status = STATUSES[String(q.status).trim().toLowerCase().replace(/[\s-]+/g, "_")];
+      if (!status) return void res.status(400).json({ error: `Unknown status: ${q.status}` });
+      where.status = status;
+    }
+    let since = null;
+    if (q.since != null && q.since !== "") {
+      try {
+        since = timestamp(/^\d+$/.test(String(q.since)) ? Number(q.since) : String(q.since), "since");
+      } catch (err) {
+        return void res.status(400).json({ error: err.message });
+      }
+    }
+    if (q.orderNo != null && q.orderNo !== "") {
+      const list = String(q.orderNo).split(",").map((s) => s.trim()).filter(Boolean);
+      if (list.length > 500) return void res.status(400).json({ error: "At most 500 order numbers" });
+      where.orderNo = { in: list };
+    }
+    const limit = Math.min(ORDER_LIMIT, Math.max(1, Math.floor(Number(q.limit) || 200)));
+    // Keyset paging on (updatedAt, id), so new changes during paging never skip or repeat a row.
+    let cursor = null;
+    if (q.after) {
+      const m = String(q.after).match(/^(\d+)_(\d+)$/);
+      if (!m) return void res.status(400).json({ error: "after must be the next cursor from the previous page" });
+      cursor = { at: new Date(Number(m[1]) * 1000), id: Number(m[2]) };
+    }
+    const and = [where];
+    if (since) and.push({ updatedAt: { gte: since } });
+    if (cursor) and.push({ OR: [{ updatedAt: { gt: cursor.at } }, { updatedAt: cursor.at, id: { gt: cursor.id } }] });
+    const rows = await prisma.marketplaceOrder.findMany({
+      where: { AND: and },
+      orderBy: [{ updatedAt: "asc" }, { id: "asc" }],
+      take: limit + 1,
+      select: {
+        id: true,
+        platform: true,
+        orderNo: true,
+        status: true,
+        orderedAt: true,
+        updatedAt: true,
+        total: true,
+        feesSource: true,
+        feesFinal: true,
+        payout: true,
+        paidOutAt: true,
+        items: { select: { sku: true, qty: true, variantId: true, noStock: true, packQty: true } },
+      },
+    });
+    const page = rows.slice(0, limit);
+    const last = page.at(-1);
+    res.json({
+      orders: page.map((o) => ({
+        platform: o.platform,
+        orderNo: o.orderNo,
+        status: o.status,
+        orderedAt: o.orderedAt,
+        updatedAt: o.updatedAt,
+        total: num(o.total),
+        feesSource: o.feesSource,
+        feesFinal: o.feesFinal,
+        payout: num(o.payout),
+        payoutAt: o.paidOutAt,
+        items: o.items.length,
+        unmatchedSkus: [...new Set(o.items.filter((i) => i.variantId == null && !i.noStock).map((i) => i.sku))],
+      })),
+      next: rows.length > limit ? `${Math.floor(last.updatedAt.getTime() / 1000)}_${last.id}` : null,
     });
   } catch (err) {
     next(err);

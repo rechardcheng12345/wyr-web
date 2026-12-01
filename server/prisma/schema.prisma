@@ -623,8 +623,12 @@ model MarketplaceOrder {
   feeOther         Decimal?               @map("fee_other") @db.Decimal(10, 2)
   payout           Decimal?               @db.Decimal(10, 2)
   paidOutAt        DateTime?              @map("paid_out_at") @db.Timestamp(0)
-  // Where the fee figures came from: "sync" (sent with the order); null = none yet.
+  // Where the fee figures came from: "sync" (sent with the order) or "report" (income report upload);
+  // null = none yet.
   feesSource       String?                @map("fees_source") @db.VarChar(20)
+  // Whether pushed fees/payout are final (e.g. Shopee escrow after completion) or still estimates, as
+  // the push says (feesFinal / feesStatus); null = not said. Report fees are always final.
+  feesFinal        Boolean?               @map("fees_final")
   createdAt        DateTime               @default(now()) @map("created_at") @db.Timestamp(0)
   updatedAt        DateTime               @default(now()) @updatedAt @map("updated_at") @db.Timestamp(0)
   items            MarketplaceOrderItem[]
@@ -729,6 +733,21 @@ model Expense {
 
   @@index([date])
   @@map("expenses")
+}
+
+// One saved order push (POST /api/sync/orders), per platform, for GET /api/sync/status. platform is null
+// for orders whose platform couldn't be read.
+model SyncRun {
+  id        Int          @id @default(autoincrement())
+  platform  SkuPlatform?
+  created   Int          @default(0)
+  updated   Int          @default(0)
+  unchanged Int          @default(0)
+  failed    Int          @default(0)
+  createdAt DateTime     @default(now()) @map("created_at") @db.Timestamp(0)
+
+  @@index([platform, id])
+  @@map("sync_runs")
 }
 
 // One applied income report upload, for the history list.

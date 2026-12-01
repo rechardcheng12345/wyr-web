@@ -44,18 +44,32 @@ function StatusPill({ status }) {
   return <span className={`rounded-md px-2 py-0.5 text-xs font-medium whitespace-nowrap ${s.className}`}>{s.label}</span>;
 }
 
-function FeeSourceTag({ source }) {
-  if (source === "estimate") return <span className="rounded bg-amber-100 px-1 py-px text-[10px] font-semibold text-amber-800 uppercase">est.</span>;
+function FeeSourceTag({ source, final }) {
+  if (source === "estimate")
+    return (
+      <span className="rounded bg-amber-100 px-1 py-px text-[10px] font-semibold text-amber-800 uppercase" title="Estimated from the fee rates">
+        est.
+      </span>
+    );
   if (source === "report")
     return (
       <span className="rounded bg-emerald-100 px-1 py-px text-[10px] font-semibold text-emerald-800 uppercase" title="Actual, from an uploaded income report">
         report
       </span>
     );
+  if (source === "sync" && final === false)
+    return (
+      <span className="rounded bg-amber-50 px-1 py-px text-[10px] font-semibold text-amber-700 uppercase" title="Sent by your pump, which says they aren't final yet (e.g. Shopee escrow before completion)">
+        pushed · not final
+      </span>
+    );
   if (source === "sync")
     return (
-      <span className="rounded bg-emerald-50 px-1 py-px text-[10px] font-semibold text-emerald-700 uppercase" title="Actual, sent with the order by your pump">
-        pushed
+      <span
+        className="rounded bg-emerald-50 px-1 py-px text-[10px] font-semibold text-emerald-700 uppercase"
+        title={final ? "Sent by your pump as final" : "Sent by your pump (it didn't say whether they're final)"}
+      >
+        {final ? "pushed · final" : "pushed"}
       </span>
     );
   return null;
@@ -211,7 +225,7 @@ export function MarketplaceOrdersPage() {
         <div className="mb-6 grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
           <StatCard label="Sales" value={formatRM(s.revenue)} hint={`${plural(s.sold, "order")} sold · ${plural(s.orders, "order")} in view`} />
           <StatCard label="Cost of goods" value={formatRM(s.cost)} hint={s.missingCost || s.notCosted ? `${s.missingCost + s.notCosted} sold orders not fully costed` : "From the costing ledger"} />
-          <StatCard label="Platform fees" value={formatRM(s.fees)} hint={s.feesEstimated ? `${formatRM(s.feesEstimated)} of it estimated` : "All actual"} />
+          <StatCard label="Platform fees" value={formatRM(s.fees)} hint={s.feesEstimated ? `${formatRM(s.feesEstimated)} of it estimated or not final` : "All final"} />
           <StatCard label="Profit after fees" value={signedRM(s.profit)} hint={s.margin == null ? "No sales" : `${s.margin}% of sales`} />
         </div>
       )}
@@ -413,7 +427,7 @@ function OrderRows({ o, isOpen, onToggle }) {
             muted
           ) : (
             <>
-              {formatRM(o.fees.total)} <FeeSourceTag source={o.fees.source} />
+              {formatRM(o.fees.total)} <FeeSourceTag source={o.fees.source} final={o.fees.final} />
             </>
           )}
         </td>
@@ -455,7 +469,7 @@ function OrderRows({ o, isOpen, onToggle }) {
               </div>
               <div>
                 <p className="text-muted-foreground mb-1 flex items-center gap-2 text-xs font-semibold uppercase">
-                  Fees <FeeSourceTag source={o.fees.source} />
+                  Fees <FeeSourceTag source={o.fees.source} final={o.fees.final} />
                 </p>
                 {o.fees.source === "none" ? (
                   <p className="text-muted-foreground text-xs">None: {o.reversed ? "the order was reversed and no fees were sent" : "not sold yet"}.</p>
