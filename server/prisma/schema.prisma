@@ -595,6 +595,8 @@ enum MarketplaceOrderStatus {
   unpaid
   paid
   shipped
+  // The buyer has the parcel but hasn't confirmed receipt (Shopee TO_CONFIRM_RECEIVE): sold, not settled.
+  delivered
   completed
   cancelled
   returned
@@ -609,6 +611,8 @@ model MarketplaceOrder {
   orderNo          String                 @map("order_no") @db.VarChar(80)
   bigsellerOrderId String?                @map("bigseller_order_id") @db.VarChar(80)
   status           MarketplaceOrderStatus
+  // The status exactly as the platform sent it, e.g. TO_CONFIRM_RECEIVE or IN_CANCEL.
+  platformStatus   String?                @map("platform_status") @db.VarChar(40)
   buyerName        String?                @map("buyer_name") @db.VarChar(150)
   total            Decimal?               @db.Decimal(10, 2)
   orderedAt        DateTime?              @map("ordered_at") @db.Timestamp(0)

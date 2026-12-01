@@ -14,7 +14,7 @@ import { FEE_PARTS, PLATFORMS, commissionOverrides, defaultRates, marketplaceCos
 export const adminMarketplaceRouter = Router();
 adminMarketplaceRouter.use(requireAdmin);
 
-const STATUSES = ["unpaid", "paid", "shipped", "completed", "cancelled", "returned"];
+const STATUSES = ["unpaid", "paid", "shipped", "delivered", "completed", "cancelled", "returned"];
 const PAGE_SIZES = [25, 50, 100, 200];
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
 const round2 = (n) => Math.round(n * 100) / 100;
@@ -90,6 +90,7 @@ adminMarketplaceRouter.get("/orders", async (req, res, next) => {
           platform: o.platform,
           orderNo: o.orderNo,
           status: o.status,
+          platformStatus: o.platformStatus,
           orderedAt: o.orderedAt ?? o.createdAt,
           buyerName: o.buyerName,
           total: num(o.total),

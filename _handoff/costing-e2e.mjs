@@ -601,6 +601,53 @@ check((await syncGet(`/orders?since=${Math.floor(Date.now() / 1000) + 3600}`)).d
 check((await syncGet("/orders?status=returned")).data.orders.every((x) => x.status === "returned"), "status filter");
 check((await syncGet("/orders?status=lost")).status === 400 && (await syncGet("/orders?after=abc")).status === 400, "bad status or cursor refused");
 
+// --- Shopee raw statuses, "delivered", IN_CANCEL -------------------------------------------------------
+const { mapStatus } = await import(`${SRC}routes/sync.js`);
+const expected = {
+  UNPAID: "unpaid", READY_TO_SHIP: "paid", PROCESSED: "paid", RETRY_SHIP: "paid", SHIPPED: "shipped",
+  TO_CONFIRM_RECEIVE: "delivered", delivered: "delivered", COMPLETED: "completed", IN_CANCEL: "keep",
+  CANCELLED: "cancelled", TO_RETURN: "returned", "Ready-To-Ship": "paid", " to confirm receive ": "delivered",
+};
+const wrong = Object.entries(expected).filter(([sent, saved]) => mapStatus(sent) !== saved);
+check(wrong.length === 0 && mapStatus("LOST") === undefined, "Shopee statuses map as documented, any case", JSON.stringify(wrong));
+
+const shp = (orderNo, status, extra = {}) => ({ platform: "shopee", orderNo, status, orderedAt: new Date().toISOString(), total: 80, items: [{ sku: "A-1", qty: 2, unitPrice: 50 }], ...extra });
+r = await sync([shp("SHP-1", "READY_TO_SHIP")]);
+check(r.data.orders[0].status === "paid" && r.data.orders[0].platformStatus === "READY_TO_SHIP", "READY_TO_SHIP saved as paid; the raw status comes back");
+const qtyBefore = (await state(A)).qty;
+r = await sync([shp("SHP-1", "TO_CONFIRM_RECEIVE", { fees: { commission: 5 }, feesFinal: false })]);
+let shp1 = await prisma.marketplaceOrder.findFirst({ where: { orderNo: "SHP-1" } });
+check(r.data.orders[0].status === "delivered" && shp1.status === "delivered" && shp1.platformStatus === "TO_CONFIRM_RECEIVE", "TO_CONFIRM_RECEIVE saved as delivered, not completed");
+check((await state(A)).qty === qtyBefore, "paid to delivered: cost stays taken once (delivered counts as sold)");
+o = await orderIn("SHP-1");
+check(o.status === "delivered" && o.revenue === 100 && o.cost > 0 && o.fees.provisional && o.platformStatus === "TO_CONFIRM_RECEIVE", "delivered counts as a sale with cost; fees not final", JSON.stringify({ revenue: o.revenue, cost: o.cost }));
+check(o.revenue === 100 && o.total === 80, "revenue uses the items' prices (100), not what the buyer paid after vouchers (80)");
+r = await listOrders({ status: "delivered" });
+check(r.data.total >= 1 && r.data.orders.every((x) => x.status === "delivered"), "Marketplace Orders filters by delivered");
+r = await syncGet("/status");
+check(r.data.platforms.find((p) => p.platform === "shopee").byStatus.delivered === 1, "sync status counts delivered separately");
+r = await syncGet("/orders?status=TO_CONFIRM_RECEIVE");
+check(r.data.orders.length === 1 && r.data.orders[0].orderNo === "SHP-1" && r.data.orders[0].platformStatus === "TO_CONFIRM_RECEIVE", "saved-orders lookup takes Shopee statuses too");
+check((await syncGet("/orders?status=IN_CANCEL")).status === 400, "IN_CANCEL isn't a saved status to filter by");
+r = await sync([shp("SHP-1", "COMPLETED", { fees: { commission: 5 }, feesFinal: true })]);
+check(r.data.orders[0].status === "completed" && (await state(A)).qty === qtyBefore, "then COMPLETED: settled, still costed once");
+
+r = await sync([shp("SHP-2", "PROCESSED")]);
+const qtyPaid = (await state(A)).qty;
+r = await sync([shp("SHP-2", "IN_CANCEL")]);
+const shp2 = await prisma.marketplaceOrder.findFirst({ where: { orderNo: "SHP-2" } });
+check(r.data.orders[0].status === "paid" && shp2.status === "paid" && shp2.platformStatus === "IN_CANCEL" && (await state(A)).qty === qtyPaid, "IN_CANCEL on a saved order keeps its status (paid, still costed) and records the request");
+r = await sync([shp("SHP-2", "CANCELLED")]);
+check(r.data.orders[0].status === "cancelled" && (await state(A)).qty === qtyPaid + 2, "then CANCELLED: cost reversed");
+r = await sync([shp("SHP-3", "IN_CANCEL")]);
+check(r.data.orders[0].result === "created" && r.data.orders[0].status === "unpaid" && (await state(A)).qty === qtyPaid + 2, "IN_CANCEL on a new order: saved as unpaid, not a sale yet");
+r = await sync([shp("SHP-3", "RETRY_SHIP")]);
+check(r.data.orders[0].status === "paid" && (await state(A)).qty === qtyPaid, "cancellation refused (RETRY_SHIP): now paid and costed");
+r = await sync([shp("SHP-3", "TO_RETURN")]);
+check(r.data.orders[0].status === "returned" && (await state(A)).qty === qtyPaid + 2, "TO_RETURN saved as returned, cost reversed");
+r = await sync([shp("SHP-4", "LOST")]);
+check(r.data.orders[0].result === "error" && /to_confirm_receive/.test(r.data.orders[0].error) && /in_cancel/.test(r.data.orders[0].error), "unknown status refused with the accepted list");
+
 server.close();
 await prisma.$disconnect();
 console.log(failures ? `\n${failures} FAILED` : "\nall passed");

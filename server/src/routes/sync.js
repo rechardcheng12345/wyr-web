@@ -4,7 +4,7 @@ import { safeEqual } from "../auth.js";
 import { costSale } from "../costing.js";
 import { prisma } from "../db.js";
 import { createLimiter } from "../rate-limit.js";
-import { clearSoldCache } from "../sold.js";
+import { MARKETPLACE_SOLD_STATUSES, clearSoldCache } from "../sold.js";
 import { logStockMovement } from "../stock.js";
 import { alertOversold, oversoldRows } from "../sync-health.js";
 
@@ -30,6 +30,9 @@ const MAX_STOCK_ITEMS = 5000;
 const MAX_QTY = 1_000_000;
 
 const PLATFORMS = { shopee: "shopee", lazada: "lazada", tiktok: "tiktok", tiktokshop: "tiktok", "tiktok shop": "tiktok" };
+// Status sent -> saved. Matching ignores case, and spaces and hyphens count as underscores, so Shopee's
+// raw statuses (READY_TO_SHIP, TO_CONFIRM_RECEIVE, ...) work as sent. "delivered" is kept apart from
+// "completed": the buyer has the parcel but hasn't confirmed, so the platform hasn't settled yet.
 const STATUSES = {
   unpaid: "unpaid",
   pending: "unpaid",
@@ -37,15 +40,29 @@ const STATUSES = {
   to_ship: "paid",
   ready_to_ship: "paid",
   processing: "paid",
+  processed: "paid",
+  retry_ship: "paid",
   shipped: "shipped",
   in_transit: "shipped",
+  delivered: "delivered",
+  to_confirm_receive: "delivered",
   completed: "completed",
-  delivered: "completed",
   cancelled: "cancelled",
   canceled: "cancelled",
   returned: "returned",
   refunded: "returned",
+  to_return: "returned",
 };
+// Shopee's IN_CANCEL: the buyer asked to cancel and the seller hasn't answered. An order the site already
+// holds keeps its saved status until the platform decides (CANCELLED, or back to READY_TO_SHIP); a new one
+// is saved as unpaid, so it isn't counted as a sale until then.
+const KEEP_STATUS = new Set(["in_cancel"]);
+
+/** The saved status for a status as sent: a STATUSES value, "keep" (IN_CANCEL) or undefined if unknown. */
+export function mapStatus(raw) {
+  const key = String(raw ?? "").trim().toLowerCase().replace(/[\s-]+/g, "_");
+  return KEEP_STATUS.has(key) ? "keep" : STATUSES[key];
+}
 // Unique key race and write conflict/deadlock.
 const RETRY_CODES = new Set(["P2002", "P2034"]);
 
@@ -188,15 +205,18 @@ export function parseOrder(raw) {
   if (!raw || typeof raw !== "object") throw new InputError("Each order must be an object");
   const platform = PLATFORMS[String(raw.platform ?? "").trim().toLowerCase()];
   if (!platform) throw new InputError("platform must be shopee, lazada or tiktok");
-  const status = STATUSES[String(raw.status ?? "").trim().toLowerCase().replace(/[\s-]+/g, "_")];
-  if (!status) throw new InputError(`status must be one of: ${Object.keys(STATUSES).join(", ")}`);
+  const status = mapStatus(raw.status);
+  if (!status) throw new InputError(`status must be one of: ${[...Object.keys(STATUSES), ...KEEP_STATUS].join(", ")} (any case)`);
   if (!Array.isArray(raw.items) || raw.items.length === 0) throw new InputError("items must be a non-empty list");
   if (raw.items.length > MAX_ITEMS_PER_ORDER) throw new InputError(`At most ${MAX_ITEMS_PER_ORDER} items per order`);
   return {
     platform,
     orderNo: text(raw.orderNo, 80, "orderNo", true),
     bigsellerOrderId: text(raw.bigsellerOrderId, 80, "bigsellerOrderId"),
+    // "keep" (IN_CANCEL) is resolved against the saved order in syncOrder.
     status,
+    // The status exactly as the platform named it, e.g. TO_CONFIRM_RECEIVE or IN_CANCEL, for display.
+    platformStatus: String(raw.status).trim().slice(0, 40),
     buyerName: text(raw.buyerName, 150, "buyerName"),
     total: money(raw.total, "total"),
     orderedAt: timestamp(raw.orderedAt),
@@ -257,6 +277,7 @@ function sameOrder(existing, order) {
   return (
     sameFinance(existing, order.finance) &&
     existing.status === order.status &&
+    existing.platformStatus === order.platformStatus &&
     existing.bigsellerOrderId === order.bigsellerOrderId &&
     existing.buyerName === order.buyerName &&
     num(existing.total) === order.total &&
@@ -274,13 +295,16 @@ async function syncOrder(order, apply) {
     const existing = found ? await tx.marketplaceOrder.findUnique({ where: { id: found.id }, include: { items: true } }) : null;
     // Fees from an uploaded income report are the settled figures: a push never overwrites them.
     if (existing?.feesSource === "report") order = { ...order, finance: {} };
+    // IN_CANCEL: keep the saved status; a new order waits as unpaid until the cancellation is decided.
+    if (order.status === "keep") order = { ...order, status: existing?.status ?? "unpaid" };
 
     const result = !existing ? "created" : sameOrder(existing, order) ? "unchanged" : "updated";
-    if (!apply || result === "unchanged") return { result };
+    if (!apply || result === "unchanged") return { result, status: order.status };
 
     const data = {
       bigsellerOrderId: order.bigsellerOrderId,
       status: order.status,
+      platformStatus: order.platformStatus,
       buyerName: order.buyerName,
       total: order.total,
       orderedAt: order.orderedAt,
@@ -296,7 +320,7 @@ async function syncOrder(order, apply) {
     }
     // Cost only, never stock: takes the sold pieces out of the costing ledger, or puts them back.
     await costSale(tx, "marketplace", id, `${order.platform} ${order.orderNo} ${order.status}`);
-    return { result };
+    return { result, status: order.status };
   });
 }
 
@@ -358,7 +382,8 @@ syncRouter.post("/orders", async (req, res, next) => {
           if (!(err instanceof Prisma.PrismaClientKnownRequestError && RETRY_CODES.has(err.code)) || attempt === 3) throw err;
         }
       }
-      results.push({ index: p.index, platform: order.platform, orderNo: order.orderNo, status: order.status, ...synced, unmatched });
+      // status: as saved (IN_CANCEL resolved); platformStatus: as sent.
+      results.push({ index: p.index, platform: order.platform, orderNo: order.orderNo, platformStatus: order.platformStatus, ...synced, unmatched });
     }
 
     const count = (result) => results.filter((r) => r.result === result).length;
@@ -410,7 +435,7 @@ syncRouter.get("/status", async (_req, res, next) => {
       prisma.marketplaceOrder.groupBy({ by: ["platform", "status"], _count: { _all: true } }),
       prisma.marketplaceOrder.groupBy({
         by: ["platform"],
-        where: { status: { in: ["paid", "shipped", "completed"] }, OR: [{ feesSource: null }, { feesSource: "sync", feesFinal: { not: true } }] },
+        where: { status: { in: MARKETPLACE_SOLD_STATUSES }, OR: [{ feesSource: null }, { feesSource: "sync", feesFinal: { not: true } }] },
         _count: { _all: true },
       }),
       prisma.$queryRaw`
@@ -464,8 +489,8 @@ syncRouter.get("/orders", async (req, res, next) => {
       where.platform = platform;
     }
     if (q.status != null && q.status !== "") {
-      const status = STATUSES[String(q.status).trim().toLowerCase().replace(/[\s-]+/g, "_")];
-      if (!status) return void res.status(400).json({ error: `Unknown status: ${q.status}` });
+      const status = mapStatus(q.status);
+      if (!status || status === "keep") return void res.status(400).json({ error: `Unknown status: ${q.status}` });
       where.status = status;
     }
     let since = null;
@@ -501,6 +526,7 @@ syncRouter.get("/orders", async (req, res, next) => {
         platform: true,
         orderNo: true,
         status: true,
+        platformStatus: true,
         orderedAt: true,
         updatedAt: true,
         total: true,
@@ -518,6 +544,7 @@ syncRouter.get("/orders", async (req, res, next) => {
         platform: o.platform,
         orderNo: o.orderNo,
         status: o.status,
+        platformStatus: o.platformStatus,
         orderedAt: o.orderedAt,
         updatedAt: o.updatedAt,
         total: num(o.total),
