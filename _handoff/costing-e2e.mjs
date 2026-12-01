@@ -27,7 +27,7 @@ for (const t of [
   "cost_movements", "item_costs", "stock_movements", "marketplace_order_items", "marketplace_orders", "platform_skus",
   "document_lines", "documents", "clients", "order_items", "payments", "orders",
   "purchase_receipt_costs", "purchase_receipt_lines", "purchase_receipts", "purchase_order_lines", "purchase_orders", "variant_fee_rates",
-  "fee_report_presets", "fee_report_imports",
+  "fee_report_presets", "fee_report_imports", "expenses",
   "inventory", "product_variants", "products", "stores", "settings",
 ]) {
   await prisma.$executeRawUnsafe(`DELETE FROM \`${t}\``);
@@ -442,6 +442,95 @@ r = await reportApi("apply", "tiktok", wideFile, { config: wideConfig });
 check(r.status === 400 && /None of the orders/.test(r.data.error), "a report with no orders on the site saves nothing");
 r = await reportApi("inspect", "shopee", Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0, 0, 0, 0]), { name: "old.xls" });
 check(r.status === 400 && /\.xls/.test(r.data.error), "old .xls files are refused with a clear message");
+
+// --- Phase 5: Profit & Loss, Expenses, Sales Performance --------------------------------------------
+// Sales dated January 2030, so the period holds only what this section adds and every figure is exact.
+const r2 = (n) => Math.round(n * 100) / 100;
+r = await api("/api/admin/settings", { method: "PUT", body: { values: { gateway_fee_pct: "1.5", gateway_fee_per_order: "1" } } });
+check(r.status === 200, "gateway fee settings saved");
+
+const w30 = await prisma.order.create({
+  data: { orderNo: "W-2030", status: "completed", paidAt: new Date("2030-01-10T04:00:00Z"), subtotal: 100, discount: 10, shippingFee: 8, total: 98, items: { create: [{ variantId: A, qty: 5, unitPrice: 20 }] } },
+});
+await costing.costWebsiteOrder(w30.id);
+await sync([
+  { platform: "shopee", orderNo: "S-2030", status: "completed", orderedAt: "2030-01-15T10:00:00+08:00", items: [{ sku: "A-1", qty: 2, unitPrice: 25 }] },
+  { platform: "shopee", orderNo: "S-2030-RET", status: "returned", orderedAt: "2030-01-16T10:00:00+08:00", items: [{ sku: "A-1", qty: 1, unitPrice: 25 }], fees: { commission: 3 } },
+]);
+const inv30 = await prisma.document.create({
+  data: { type: "invoice", year: 2030, seq: 1, docNo: "2030-001", status: "issued", issuedAt: new Date(), docDate: new Date("2030-01-20T00:00:00Z"), billToName: "Acme", total: 500, lines: { create: [{ variantId: A, description: "A", qty: 10, unitPrice: 50 }] } },
+});
+
+r = await api("/api/admin/expenses", { method: "POST", body: { date: "2030-01-05", category: "Advertising", amount: 0 } });
+check(r.status === 400 && r.data.fields?.amount, "an expense needs an amount above 0");
+const ads = (await api("/api/admin/expenses", { method: "POST", body: { date: "2030-01-05", category: "Advertising", amount: 80, note: "Shopee ads" } })).data;
+await api("/api/admin/expenses", { method: "POST", body: { date: "2030-01-31", category: "Packaging", amount: "20.50" } });
+const feb = (await api("/api/admin/expenses", { method: "POST", body: { date: "2030-02-01", category: "Rent", amount: 900 } })).data;
+r = await api(`/api/admin/expenses/${ads.id}`, { method: "PUT", body: { date: "2030-01-05", category: "Advertising", amount: 100, note: "Shopee ads" } });
+check(r.status === 200 && r.data.amount === 100, "edit an expense");
+r = await api("/api/admin/expenses?from=2030-01-01&to=2030-01-31");
+check(r.data.total === 120.5 && r.data.expenses.length === 2 && r.data.byCategory[0].category === "Advertising" && r.data.categories.includes("Courier"), "expenses for the month, by category");
+check((await api(`/api/admin/expenses/${feb.id}`, { method: "DELETE" })).status === 200, "delete an expense");
+
+r = await api("/api/admin/pnl?from=2030-01-01&to=2030-01-31&prevFrom=2029-12-01&prevTo=2029-12-31");
+const pl = r.data.current;
+const st = pl?.statement;
+const webCost = await (async () => (await moves({ source: "website", sourceId: w30.id })).reduce((s, m) => s - m.qty * Number(m.unitCost), 0))();
+const s30 = await prisma.marketplaceOrder.findFirst({ where: { orderNo: "S-2030" } });
+const mktCost30 = (await moves({ source: "marketplace", sourceId: s30.id })).reduce((s, m) => s - m.qty * Number(m.unitCost), 0);
+check(st?.sales.website === 90 && st.shipping === 8 && st.sales.shopee === 50 && st.sales.lazada === 0 && st.sales.b2b === 500 && st.revenue === 648, "revenue by channel: website less voucher, shipping on its own line, B2B by invoice date", JSON.stringify(st?.sales));
+// Each sale's cost is rounded to the cent before adding up, as on the order pages.
+const cogs30 = r2(r2(webCost) + r2(mktCost30));
+check(st.cogs === cogs30 && st.grossProfit === r2(648 - cogs30), "cost of goods from the ledger, by sale date", `${st.cogs} vs ${cogs30}`);
+// Shopee estimate: A's own 12.5% of 50 + 2% + 3% of 50 + RM 1 = 9.75; returned order keeps its real RM 3
+check(st.platformFees === 12.75 && st.platformFeesEstimated === 9.75 && st.gatewayFees === 2.47, "platform fees (estimated + real on a return) and gateway fee 1.5% of 98 + RM 1", JSON.stringify({ p: st.platformFees, e: st.platformFeesEstimated, g: st.gatewayFees }));
+check(st.expensesTotal === 120.5 && st.expenses.length === 2 && st.adjustments === 0, "expenses in the period only");
+check(st.netProfit === r2(648 - st.cogs - 12.75 - 2.47 - 120.5), "net profit = revenue − cost − fees − expenses", `${st.netProfit}`);
+const chW = pl.channels.find((c) => c.channel === "website");
+check(chW.revenue === 98 && chW.fees === 2.47 && chW.profit === r2(98 - chW.cost - 2.47) && pl.channels.find((c) => c.channel === "shopee").orders === 1, "by channel");
+const prodA = pl.products.find((x) => x.variantId === A);
+check(prodA?.qty === 17 && prodA.revenue === 650, "by product: pieces and revenue across website, Shopee and B2B", JSON.stringify(prodA));
+check(pl.warnings.unpaidInvoices === 500 && pl.warnings.unpaidInvoiceCount === 1 && pl.warnings.feesEstimated === 9.75 && pl.fullyCosted, "warnings: unpaid invoice, estimated fees");
+check(r.data.previous?.statement.revenue === 0 && r.data.previous.statement.netProfit === 0, "previous period beside it");
+await prisma.document.update({ where: { id: inv30.id }, data: { paidAt: new Date("2030-01-25T00:00:00Z") } });
+check((await api("/api/admin/pnl?from=2030-01-01&to=2030-01-31")).data.current.warnings.unpaidInvoices === 0, "paid invoice no longer flagged");
+check((await api("/api/admin/pnl?from=2030-02-01&to=2030-01-01")).status === 400, "bad period refused");
+
+r = await fetch(`${base}/api/admin/pnl/export?from=2030-01-01&to=2030-01-31`, { headers: { cookie } });
+const xwb = new ExcelJS.Workbook();
+await xwb.xlsx.load(Buffer.from(await r.arrayBuffer()));
+let netRow = null;
+xwb.getWorksheet("Profit & Loss").eachRow((row) => {
+  if (row.getCell(1).value === "Net profit") netRow = row.getCell(2).value;
+});
+check(r.status === 200 && netRow === st.netProfit && xwb.getWorksheet("By product").rowCount >= 2 && xwb.getWorksheet("By channel").rowCount === 6, "Excel export matches the page", `${netRow}`);
+
+// B2B cost of goods is dated when the delivery order takes the stock; stock adjustments count as a loss
+const myToday = new Date(Date.now() + 8 * 3_600_000).toISOString().slice(0, 10);
+const monthStart = `${myToday.slice(0, 8)}01`;
+const pnlNow = async () => (await api(`/api/admin/pnl?from=${monthStart}&to=${myToday}`)).data.current;
+const before = await pnlNow();
+const avgA = (await state(A)).avg;
+const do30 = await prisma.document.create({ data: { type: "delivery_order", year: 2030, seq: 2, docNo: "DO-2030-002", status: "draft", docDate: new Date(), billToName: "Acme", sourceId: inv30.id, lines: { create: [{ variantId: A, description: "A", qty: 4, unitPrice: 0 }] } } });
+await api(`/api/admin/documents/${do30.id}/issue`, { method: "POST" });
+let after = await pnlNow();
+check(r2(after.channels.find((c) => c.channel === "b2b").cost - before.channels.find((c) => c.channel === "b2b").cost) === r2(4 * avgA), "issuing a delivery order adds its cost to B2B cost of goods", `${avgA}`);
+await api(`/api/admin/documents/${do30.id}/void`, { method: "POST" });
+after = await pnlNow();
+check(after.channels.find((c) => c.channel === "b2b").cost === before.channels.find((c) => c.channel === "b2b").cost, "voiding it takes the cost back out");
+const qtyNow = (await state(A)).qty;
+const adjWb = new ExcelJS.Workbook();
+const adjWs = adjWb.addWorksheet("Opening costs");
+adjWs.addRow(["SKU", "Qty on hand", "Unit cost (RM)"]);
+adjWs.addRow(["A-1", String(qtyNow - 10), String(avgA)]);
+await api("/api/admin/costing/opening/import?apply=1", { method: "POST", raw: Buffer.from(await adjWb.xlsx.writeBuffer()) });
+after = await pnlNow();
+check(r2(after.statement.adjustments - before.statement.adjustments) === r2(-10 * avgA), "10 pieces counted short: a stock adjustment loss at average cost", `${after.statement.adjustments}`);
+
+r = await api("/api/admin/sales?from=2030-01-01&to=2030-01-31");
+check(r.data.revenue === 648 && r.data.orders === 3 && r.data.channels.find((c) => c.channel === "b2b").revenue === 500, "Sales Performance across channels", JSON.stringify(r.data.channels));
+const day10 = r.data.revenueByDay.find((d) => d.date === "2030-01-10");
+check(day10?.website === 98 && r.data.revenueByDay.length === 31 && r.data.topProducts[0].product.startsWith("NTAG215"), "daily revenue per channel and top products");
 
 server.close();
 await prisma.$disconnect();

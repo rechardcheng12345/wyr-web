@@ -16,6 +16,8 @@ import { accountRouter } from "./routes/account.js";
 import { adminClientsRouter } from "./routes/admin-clients.js";
 import { adminCostingRouter } from "./routes/admin-costing.js";
 import { adminMarketplaceRouter } from "./routes/admin-marketplace.js";
+import { adminExpensesRouter } from "./routes/admin-expenses.js";
+import { adminPnlRouter } from "./routes/admin-pnl.js";
 import { adminDocumentsRouter } from "./routes/admin-documents.js";
 import { adminInventoryRouter } from "./routes/admin-inventory.js";
 import { adminOrdersRouter } from "./routes/admin-orders.js";
@@ -82,6 +84,8 @@ export function createApp() {
   app.use("/api/admin/sales", adminSalesRouter);
   app.use("/api/admin/costing", adminCostingRouter);
   app.use("/api/admin/marketplace", adminMarketplaceRouter);
+  app.use("/api/admin/pnl", adminPnlRouter);
+  app.use("/api/admin/expenses", adminExpensesRouter);
   app.use("/api/admin/settings", adminSettingsRouter);
   app.use("/api/admin/vouchers", adminVouchersRouter);
   app.use("/api/admin/documents", adminDocumentsRouter);

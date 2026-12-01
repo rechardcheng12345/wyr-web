@@ -32,6 +32,8 @@ import {
   TOYYIBPAY_PAYMENT_CHANNEL,
   WHATSAPP_NUMBER,
   GA_MEASUREMENT_ID,
+  GATEWAY_FEE_PCT,
+  GATEWAY_FEE_PER_ORDER,
   MARKETPLACE_FEE_DEFAULTS,
 } from "./constants.js";
 import { prisma } from "./db.js";
@@ -259,6 +261,24 @@ export const SETTINGS = [
     parse: intBetween(0, 720),
   },
   ...FEE_SETTINGS,
+  {
+    key: "gateway_fee_pct",
+    group: "Payment gateway fees (Profit & Loss)",
+    label: "Gateway fee (%)",
+    help: "What ToyyibPay charges on each paid website order, as a percent of the order total. 0 if it's a fixed fee only.",
+    type: "percent",
+    defaultValue: GATEWAY_FEE_PCT,
+    parse: percent,
+  },
+  {
+    key: "gateway_fee_per_order",
+    group: "Payment gateway fees (Profit & Loss)",
+    label: "Gateway fee per order",
+    help: "A fixed charge on each paid website order, e.g. the FPX fee.",
+    type: "money",
+    defaultValue: GATEWAY_FEE_PER_ORDER,
+    parse: money,
+  },
   {
     key: "orderHoldMinutes",
     group: "Checkout & payment",

@@ -715,6 +715,22 @@ model FeeReportPreset {
   @@map("fee_report_presets")
 }
 
+// A business cost outside cost of goods (ads, packaging, courier bills, salaries, rent, software), for
+// the Profit & Loss report (src/pnl.js).
+model Expense {
+  id        Int      @id @default(autoincrement())
+  date      DateTime @db.Date
+  category  String   @db.VarChar(60)
+  // RM.
+  amount    Decimal  @db.Decimal(12, 2)
+  note      String?  @db.VarChar(255)
+  createdAt DateTime @default(now()) @map("created_at") @db.Timestamp(0)
+  updatedAt DateTime @default(now()) @updatedAt @map("updated_at") @db.Timestamp(0)
+
+  @@index([date])
+  @@map("expenses")
+}
+
 // One applied income report upload, for the history list.
 model FeeReportImport {
   id            Int         @id @default(autoincrement())

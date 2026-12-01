@@ -73,6 +73,10 @@ export const SYNC_STALE_HOURS = 24;
  * (src/fees.js). Percent of the selling price, plus a fixed amount per order. 0 until the owner fills
  * them in from his fee sheet; a product's own commission rate (fee rates sheet) beats the default.
  */
+/** Payment gateway charge on each paid website order, for the P&L: percent of the total plus a fixed RM. */
+export const GATEWAY_FEE_PCT = 0;
+export const GATEWAY_FEE_PER_ORDER = 0;
+
 export const MARKETPLACE_FEE_DEFAULTS = {
   shopee: { commission: 0, transaction: 0, service: 0, perOrder: 0 },
   lazada: { commission: 0, transaction: 0, service: 0, perOrder: 0 },
