@@ -376,6 +376,9 @@ model PurchaseOrder {
   // The date it was paid.
   orderDate    DateTime            @map("order_date") @db.Date
   status       PurchaseOrderStatus @default(paid)
+  // Where it was bought: "taobao" (paid in MYR), "1688" (paid in RMB) or "other"; null on older purchases.
+  // Only sets the default currency on the form.
+  source       String?             @db.VarChar(20)
   // Currency the supplier was paid in, and RM per 1 unit of it at the rate paid (1 for MYR).
   currency     String              @default("MYR") @db.VarChar(3)
   exchangeRate Decimal             @default(1) @map("exchange_rate") @db.Decimal(12, 6)

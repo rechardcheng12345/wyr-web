@@ -23,11 +23,17 @@ const round4 = (n) => Math.round(n * 10000) / 10000;
 const dec = (n) => (n == null ? null : new Prisma.Decimal(round4(n).toFixed(4)));
 const num = (d) => (d == null ? null : Number(d));
 
-/** When costing started (the first opening cost sheet), or null if it hasn't. */
+// Order, payment and document times are stored to the whole second (TIMESTAMP(0)), so the start is too:
+// with milliseconds, a sale in the same second as the opening upload (saved as hh:mm:ss.000) would count
+// as before the start and never be costed.
+const toSecond = (ms) => new Date(Math.floor(ms / 1000) * 1000);
+
+/** When costing started (the first opening cost sheet), to the whole second, or null if it hasn't. */
 export async function costingStartedAt(db = prisma) {
   const row = await db.setting.findUnique({ where: { key: COSTING_START_KEY }, select: { value: true } });
   const t = row ? Date.parse(row.value) : NaN;
-  return Number.isNaN(t) ? null : new Date(t);
+  // Rounded down on read too, for a start saved with milliseconds before this rule.
+  return Number.isNaN(t) ? null : toSecond(t);
 }
 
 /** Locks the costing rows of these variants (creating empty ones), in variant order. Returns Map id -> { qty, avg }. */
@@ -225,7 +231,7 @@ export async function setOpeningCosts(tx, rows, note) {
   }
   if (data.length) await tx.costMovement.createMany({ data });
   if (!startedAt) {
-    startedAt = new Date();
+    startedAt = toSecond(Date.now());
     const value = startedAt.toISOString();
     await tx.$executeRaw`INSERT INTO settings (\`key\`, value, updated_at) VALUES (${COSTING_START_KEY}, ${value}, NOW()) ON DUPLICATE KEY UPDATE value = value`;
   }

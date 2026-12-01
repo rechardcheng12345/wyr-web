@@ -100,6 +100,14 @@ r = await api("/api/admin/costing/opening/import", { method: "POST", raw: good }
 check(r.data.changes?.length === 1 && r.data.missingCost?.[0]?.sku === "B-1" && !r.data.startedAt, "preview: 1 change, B-1 has no cost");
 r = await api("/api/admin/costing/opening/import?apply=1", { method: "POST", raw: good });
 check(r.status === 200 && r.data.applied && r.data.startedAt, "opening sheet starts costing");
+// Order times are stored to the whole second, so the start must be too, or a sale in the same second as
+// the upload (saved as hh:mm:ss.000) counts as before costing started and is never costed.
+const startRow = await prisma.setting.findUnique({ where: { key: "_costing_started_at" } });
+const startMs = Date.parse(startRow.value);
+check(startMs % 1000 === 0, "costing start saved to the whole second", startRow.value);
+await prisma.setting.update({ where: { key: "_costing_started_at" }, data: { value: new Date(startMs + 750).toISOString() } });
+check((await costing.costingStartedAt()).getTime() === startMs, "a start saved with milliseconds is read rounded down");
+await prisma.setting.update({ where: { key: "_costing_started_at" }, data: { value: startRow.value } });
 check(JSON.stringify(await state(A)) === JSON.stringify({ qty: 100, avg: 1 }), "A opening 100 @ 1.00");
 check((await api("/api/admin/costing/opening/export")).status === 200, "cost sheet downloads");
 
@@ -647,6 +655,48 @@ r = await sync([shp("SHP-3", "TO_RETURN")]);
 check(r.data.orders[0].status === "returned" && (await state(A)).qty === qtyPaid + 2, "TO_RETURN saved as returned, cost reversed");
 r = await sync([shp("SHP-4", "LOST")]);
 check(r.data.orders[0].result === "error" && /to_confirm_receive/.test(r.data.orders[0].error) && /in_cancel/.test(r.data.orders[0].error), "unknown status refused with the accepted list");
+
+// --- RMB purchases: the day's rate, Taobao/1688 defaults ---------------------------------------------
+// The FX sources are replaced with fakes, so the test never calls the internet.
+const fx = await import(`${SRC}fx.js`);
+let fxCalls = 0;
+let fxDown = false;
+fx.setFxSources([
+  async (currency, date) => {
+    fxCalls++;
+    if (fxDown) throw new Error("source down");
+    if (currency !== "CNY") throw new Error("not in the fake");
+    return { rate: date === "2026-11-27" ? 0.61951 : 0.62007, rateDate: date, source: "fake ECB" };
+  },
+]);
+const fxGet = (q) => api(`/api/admin/purchasing/fx-rate?${new URLSearchParams(q)}`);
+r = await fxGet({ currency: "RMB", date: "2026-11-27" });
+check(r.status === 200 && r.data.rate === 0.61951 && r.data.currency === "CNY" && r.data.status === "live" && fxCalls === 1, "RMB rate for a past day fetched", JSON.stringify(r.data));
+r = await fxGet({ currency: "CNY", date: "2026-11-27" });
+check(r.data.status === "cached" && r.data.rate === 0.61951 && fxCalls === 1, "same day again: from the cache, no new fetch");
+r = await fxGet({ currency: "CNY", date: "2099-01-01" });
+check(r.data.date === fx.todayMY() && r.data.rate === 0.62007, "a future date uses today's rate");
+fxDown = true;
+r = await fxGet({ currency: "CNY", date: "2026-10-01" });
+check(r.data.status === "stale" && r.data.rate > 0 && r.data.rateDate, "source down: the last rate fetched is offered, marked stale", JSON.stringify(r.data));
+r = await fxGet({ currency: "JPY", date: "2026-10-01" });
+check(r.data.status === "none" && r.data.rate === null, "no rate at all: enter it by hand");
+check((await fxGet({ currency: "MYR" })).data.rate === 1 && (await fxGet({ currency: "RM!" })).status === 400 && (await fxGet({ currency: "CNY", date: "30/11" })).status === 400, "MYR is 1; bad currency or date refused");
+fxDown = false;
+
+r = await api("/api/admin/purchasing", { method: "POST", body: { supplier: "Yiwu Tags", source: "alibaba", orderDate: "2026-11-27", currency: "RMB", exchangeRate: 0.61951, lines: [{ variantId: A, description: "A", qty: 100, unitPrice: 10 }] } });
+check(r.status === 400 && r.data.fields?.source, "unknown source refused");
+r = await api("/api/admin/purchasing", { method: "POST", body: { supplier: "Yiwu Tags", source: "1688", orderDate: "2026-11-27", currency: "RMB", exchangeRate: 0.61951, lines: [{ variantId: A, description: "A", qty: 100, unitPrice: 10 }] } });
+const rmbPo = r.data;
+check(r.status === 201 && rmbPo.source === "1688" && rmbPo.currency === "CNY" && rmbPo.exchangeRate === 0.61951, "1688 purchase saved in RMB (stored as CNY) with the rate used");
+check(rmbPo.totalPaid === 1000 && rmbPo.total === 619.51 && rmbPo.lines[0].unitPrice === 10 && rmbPo.lines[0].unitCost === 6.1951, "original RMB 1,000 kept beside RM 619.51; line RMB 10 = RM 6.1951");
+r = await api(`/api/admin/purchasing/${rmbPo.id}/receipts`, { method: "POST", body: { receivedOn: "2026-12-01", lines: [{ lineId: rmbPo.lines[0].id, qty: 100 }] } });
+const rmbMove = (await moves({ source: "purchase", sourceId: r.data.receipts[0].id }))[0];
+check(r.status === 201 && Number(rmbMove.unitCost) === 6.1951, "costing gets the MYR cost, RM 6.1951 a piece");
+r = await api("/api/admin/purchasing", { method: "POST", body: { supplier: "Taobao shop", source: "taobao", orderDate: "2026-11-27", lines: [{ variantId: A, description: "A", qty: 10, unitPrice: 1.5 }] } });
+check(r.data.source === "taobao" && r.data.currency === "MYR" && r.data.exchangeRate === 1 && r.data.total === 15, "Taobao purchase in MYR at rate 1");
+const listed = (await api("/api/admin/purchasing")).data.orders;
+check(listed.find((x) => x.id === rmbPo.id)?.source === "1688" && listed.some((x) => x.source === null && x.currency === "MYR" && x.exchangeRate === 1), "list shows the source; purchases without one stay MYR at rate 1");
 
 server.close();
 await prisma.$disconnect();

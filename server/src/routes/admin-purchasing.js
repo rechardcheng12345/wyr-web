@@ -2,6 +2,7 @@ import { Router } from "express";
 import { requireAdmin } from "../auth.js";
 import { costReceipt, reverseReceipt } from "../costing.js";
 import { prisma } from "../db.js";
+import { rateFor, todayMY } from "../fx.js";
 
 // Purchases from suppliers. The owner pays when ordering, so a purchase is recorded as paid: supplier,
 // date paid, currency and the rate paid, and the items at the price paid. Goods then arrive in one or
@@ -15,6 +16,24 @@ adminPurchasingRouter.use(requireAdmin);
 const MAX_LINES = 100;
 const MAX_COSTS = 20;
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+// Where a purchase was bought; each sets the form's default currency (Taobao charges in MYR, 1688 in RMB).
+const SOURCES = ["taobao", "1688", "other"];
+
+// GET /fx-rate?currency=CNY&date=YYYY-MM-DD: the day's rate (MYR per 1 unit) to prefill the form (src/fx.js).
+adminPurchasingRouter.get("/fx-rate", async (req, res, next) => {
+  try {
+    let currency = String(req.query.currency ?? "CNY").trim().toUpperCase();
+    if (currency === "RMB") currency = "CNY";
+    const date = String(req.query.date ?? "");
+    if (!/^[A-Z]{3}$/.test(currency)) return void res.status(400).json({ error: "currency must be three letters, e.g. CNY" });
+    if (date && (!DATE_RE.test(date) || Number.isNaN(Date.parse(date)))) return void res.status(400).json({ error: "date must be YYYY-MM-DD" });
+    // A future date has no rate yet: use today's.
+    const day = !date || date > todayMY() ? todayMY() : date;
+    res.json(await rateFor(currency, day));
+  } catch (err) {
+    next(err);
+  }
+});
 
 class InputError extends Error {
   constructor(message, status = 400, fields = {}) {
@@ -70,6 +89,7 @@ function serialize(po) {
     supplier: po.supplier,
     orderDate: po.orderDate.toISOString().slice(0, 10),
     status: po.status,
+    source: po.source,
     currency: po.currency,
     exchangeRate: num(po.exchangeRate),
     paymentRef: po.paymentRef ?? "",
@@ -121,8 +141,11 @@ function parsePurchase(body) {
   const orderDate = parseDate(body?.orderDate);
   if (!orderDate) fields.orderDate = "Pick the date you paid";
 
-  const currency = typeof body?.currency === "string" && body.currency.trim() ? body.currency.trim().toUpperCase() : "MYR";
+  let currency = typeof body?.currency === "string" && body.currency.trim() ? body.currency.trim().toUpperCase() : "MYR";
+  if (currency === "RMB") currency = "CNY"; // RMB is what people call it; CNY is the code
   if (!/^[A-Z]{3}$/.test(currency)) fields.currency = "Three letters, e.g. CNY";
+  const source = body?.source == null || body.source === "" ? null : String(body.source).trim().toLowerCase();
+  if (source !== null && !SOURCES.includes(source)) fields.source = `One of: ${SOURCES.join(", ")}`;
   let exchangeRate = 1;
   if (currency !== "MYR") {
     exchangeRate = Number(body?.exchangeRate);
@@ -159,7 +182,7 @@ function parsePurchase(body) {
 
   if (Object.keys(fields).length) throw new InputError("Please fix the highlighted fields", 400, fields);
   return {
-    data: { supplier, orderDate: toDate(orderDate), currency, exchangeRate, paymentRef: text(body?.paymentRef, 100), notes: text(body?.notes, 5000) },
+    data: { supplier, orderDate: toDate(orderDate), source, currency, exchangeRate, paymentRef: text(body?.paymentRef, 100), notes: text(body?.notes, 5000) },
     lines,
     receive,
   };
