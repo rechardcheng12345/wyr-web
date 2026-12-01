@@ -8,6 +8,7 @@ import { CustomerPage, CustomersPage } from "./pages/CustomersPage";
 import { DocumentsPage } from "./pages/DocumentsPage";
 import { InventoryPage } from "./pages/InventoryPage";
 import { LoginPage } from "./pages/LoginPage";
+import { MarketplaceOrdersPage } from "./pages/MarketplaceOrdersPage";
 import { ProductFormPage } from "./pages/ProductFormPage";
 import { ProductsPage } from "./pages/ProductsPage";
 import { PendingOrdersPage } from "./pages/PendingOrdersPage";
@@ -36,6 +37,7 @@ export default function AdminApp() {
           <Route path="inventory" element={<InventoryPage />} />
           <Route path="purchasing" element={<PurchasingPage />} />
           <Route path="costing" element={<CostingPage />} />
+          <Route path="marketplace" element={<MarketplaceOrdersPage />} />
           <Route path="sales" element={<SalesPage />} />
           <Route path="orders/pending" element={<PendingOrdersPage />} />
           <Route path="documents" element={<DocumentsPage />} />

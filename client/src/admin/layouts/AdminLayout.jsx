@@ -1,4 +1,4 @@
-import { BarChart3, Boxes, Calculator, ClipboardList, Contact, FileText, LogOut, Menu, Package, ShoppingCart, SlidersHorizontal, TicketPercent, X } from "lucide-react";
+import { BarChart3, Boxes, Calculator, ClipboardList, Contact, FileText, LogOut, Menu, Package, ShoppingCart, SlidersHorizontal, Store, TicketPercent, X } from "lucide-react";
 import { useEffect, useState } from "react";
 import { NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
@@ -12,12 +12,13 @@ const NAV = [
   { to: "/system/inventory", label: "Inventory", icon: Package },
   { to: "/system/purchasing", label: "Purchasing", icon: ShoppingCart },
   { to: "/system/costing", label: "Costing Calculation", icon: Calculator },
+  { to: "/system/marketplace", label: "Marketplace Orders", icon: Store },
   { to: "/system/sales", label: "Sales Performance", icon: BarChart3 },
   { to: "/system/orders/pending", label: "Pending Orders", icon: ClipboardList, badge: "to_ship" },
   { to: "/system/documents", label: "Quotations & Invoices", icon: FileText },
   { to: "/system/customers", label: "Customers", icon: Contact },
   { to: "/system/vouchers", label: "Vouchers", icon: TicketPercent },
-  { to: "/system/static", label: "Static", icon: SlidersHorizontal },
+  { to: "/system/static", label: "Settings", icon: SlidersHorizontal },
 ];
 
 export function AdminLayout() {

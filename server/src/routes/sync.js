@@ -190,14 +190,15 @@ const lower = (s) => s.toLowerCase();
 
 /**
  * Finds the variant behind each SKU: the platform's own SKU mapping first (pack SKUs count as
- * pack_qty pieces), then our variant SKU. Returns lookup(platform, sku) -> { variantId, packQty } | null.
+ * pack_qty pieces; a no-stock SKU maps to no variant), then our variant SKU.
+ * Returns lookup(platform, sku) -> { variantId, packQty, noStock } | null.
  */
 async function skuResolver(entries) {
   const skus = [...new Set(entries.map((e) => e.sku))];
   const [platformSkus, variants] = await Promise.all([
     prisma.platformSku.findMany({
       where: { platformSku: { in: skus } },
-      select: { platform: true, platformSku: true, variantId: true, packQty: true },
+      select: { platform: true, platformSku: true, variantId: true, packQty: true, noStock: true },
     }),
     prisma.productVariant.findMany({ where: { sku: { in: skus } }, select: { id: true, sku: true } }),
   ]);
@@ -205,14 +206,15 @@ async function skuResolver(entries) {
   const byVariant = new Map(variants.map((v) => [lower(v.sku), v.id]));
   return (platform, sku) => {
     const mapped = byPlatform.get(`${platform}|${lower(sku)}`);
-    if (mapped) return { variantId: mapped.variantId, packQty: Math.max(1, mapped.packQty) };
+    if (mapped?.noStock) return { variantId: null, packQty: 1, noStock: true };
+    if (mapped) return { variantId: mapped.variantId, packQty: Math.max(1, mapped.packQty), noStock: false };
     const variantId = byVariant.get(lower(sku));
-    return variantId ? { variantId, packQty: 1 } : null;
+    return variantId ? { variantId, packQty: 1, noStock: false } : null;
   };
 }
 
 const num = (d) => (d == null ? null : Number(d));
-const itemKey = (i) => `${i.sku}|${i.name ?? ""}|${i.qty}|${i.unitPrice ?? ""}|${i.variantId ?? ""}|${i.packQty}`;
+const itemKey = (i) => `${i.sku}|${i.name ?? ""}|${i.qty}|${i.unitPrice ?? ""}|${i.variantId ?? ""}|${i.packQty}|${i.noStock ? 1 : 0}`;
 
 /** Every finance field this push sends already holds the same value. */
 function sameFinance(existing, finance) {
@@ -254,7 +256,7 @@ async function syncOrder(order, apply) {
       orderedAt: order.orderedAt,
       ...order.finance,
     };
-    const items = order.items.map(({ sku, name, qty, unitPrice, variantId, packQty }) => ({ sku, name, qty, unitPrice, variantId, packQty }));
+    const items = order.items.map(({ sku, name, qty, unitPrice, variantId, packQty, noStock }) => ({ sku, name, qty, unitPrice, variantId, packQty, noStock }));
     let id = existing?.id;
     if (existing) {
       await tx.marketplaceOrderItem.deleteMany({ where: { orderId: id } });
@@ -305,7 +307,7 @@ syncRouter.post("/orders", async (req, res, next) => {
     const resolve = await skuResolver(parsed.flatMap((p) => (p.order ? p.order.items : [])));
     for (const { order } of parsed) {
       if (!order) continue;
-      for (const item of order.items) Object.assign(item, resolve(order.platform, item.sku) ?? { variantId: null, packQty: 1 });
+      for (const item of order.items) Object.assign(item, resolve(order.platform, item.sku) ?? { variantId: null, packQty: 1, noStock: false });
     }
 
     const results = [];
@@ -315,7 +317,7 @@ syncRouter.post("/orders", async (req, res, next) => {
         continue;
       }
       const { order } = p;
-      const unmatched = [...new Set(order.items.filter((i) => !i.variantId).map((i) => i.sku))];
+      const unmatched = [...new Set(order.items.filter((i) => !i.variantId && !i.noStock).map((i) => i.sku))];
       let synced;
       for (let attempt = 1; !synced; attempt++) {
         try {
@@ -346,7 +348,7 @@ syncRouter.post("/orders", async (req, res, next) => {
 async function stockSkuResolver(skus) {
   const [variants, platformSkus] = await Promise.all([
     prisma.productVariant.findMany({ where: { sku: { in: skus } }, select: { id: true, sku: true } }),
-    prisma.platformSku.findMany({ where: { platformSku: { in: skus }, packQty: 1 }, select: { platformSku: true, variantId: true } }),
+    prisma.platformSku.findMany({ where: { platformSku: { in: skus }, packQty: 1, noStock: false, variantId: { not: null } }, select: { platformSku: true, variantId: true } }),
   ]);
   const byVariant = new Map(variants.map((v) => [lower(v.sku), v.id]));
   const byPlatform = new Map();

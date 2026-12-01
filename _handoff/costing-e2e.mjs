@@ -26,7 +26,7 @@ const near = (a, b, tol = 0.00005) => a != null && b != null && Math.abs(a - b) 
 for (const t of [
   "cost_movements", "item_costs", "stock_movements", "marketplace_order_items", "marketplace_orders", "platform_skus",
   "document_lines", "documents", "clients", "order_items", "payments", "orders",
-  "purchase_receipt_costs", "purchase_receipt_lines", "purchase_receipts", "purchase_order_lines", "purchase_orders",
+  "purchase_receipt_costs", "purchase_receipt_lines", "purchase_receipts", "purchase_order_lines", "purchase_orders", "variant_fee_rates",
   "inventory", "product_variants", "products", "stores", "settings",
 ]) {
   await prisma.$executeRawUnsafe(`DELETE FROM \`${t}\``);
@@ -226,6 +226,109 @@ check(r.status === 201 && (await state(A)).qty === qtyA - 25, "mapping an unknow
 r = await api("/api/admin/inventory");
 const inv = r.data.items?.find((i) => i.variantId === A);
 check(inv?.costQty === qtyA - 25 && inv.available === 120, "inventory: costing beside untouched website stock");
+
+// --- Phase 3: marketplace money ---------------------------------------------------------------------
+const listOrders = (params = {}) => api(`/api/admin/marketplace/orders?${new URLSearchParams(params)}`);
+const orderIn = async (orderNo, params = {}) => (await listOrders({ q: orderNo, ...params })).data.orders?.find((o) => o.orderNo === orderNo);
+const ledgerCost = async (orderNo) => {
+  const id = (await prisma.marketplaceOrder.findFirst({ where: { orderNo } })).id;
+  return Math.round((await moves({ source: "marketplace", sourceId: id })).reduce((s, m) => s - m.qty * Number(m.unitCost ?? 0), 0) * 100) / 100;
+};
+
+const feeOrder = { platform: "shopee", orderNo: "FEE-1", status: "completed", orderedAt: new Date().toISOString(), total: 40, items: [{ sku: "A-1", qty: 2, unitPrice: 10 }, { sku: "B-1", qty: 1, unitPrice: 20 }] };
+await sync([feeOrder]);
+let o = await orderIn("FEE-1");
+check(o?.fees.source === "estimate" && o.fees.total === 0 && o.fees.ratesMissing, "no rates set: fees estimated at 0 and flagged");
+
+r = await api("/api/admin/settings", { method: "PUT", body: { values: { fee_shopee_commission_pct: "150" } } });
+check(r.status === 400 && r.data.fields?.fee_shopee_commission_pct, "a fee rate over 100% is refused");
+r = await api("/api/admin/settings", { method: "PUT", body: { values: { fee_shopee_commission_pct: "10", fee_shopee_transaction_pct: "2", fee_shopee_service_pct: "3", fee_shopee_per_order: "1" } } });
+check(r.status === 200, "Shopee default rates saved in Settings");
+o = await orderIn("FEE-1");
+// 10% of 40 + 2% of 40 + 3% of 40 + RM 1 = 7.00
+check(o.fees.total === 7 && o.fees.parts.commission === 4 && o.fees.parts.transaction === 0.8 && o.fees.parts.service === 1.2 && o.fees.parts.other === 1, "estimate from the platform defaults: RM 7.00", JSON.stringify(o.fees.parts));
+
+const fwb = new ExcelJS.Workbook();
+const fws = fwb.addWorksheet("Fee rates");
+fws.addRow(["SKU", "Product", "Shopee commission %", "Lazada commission %"]);
+fws.addRow(["A-1", "", "12.5", ""]);
+fws.addRow(["B-1", "", "", "8%"]);
+fws.addRow(["NOPE", "", "5", ""]);
+fws.addRow(["D-1", "", "120", ""]);
+r = await api("/api/admin/marketplace/fee-rates/import", { method: "POST", raw: Buffer.from(await fwb.xlsx.writeBuffer()) });
+check(r.data.errorCount === 2 && r.data.errors.some((e) => e.sku === "NOPE") && r.data.errors.some((e) => e.sku === "D-1"), "fee sheet preview flags unknown SKU and 120%");
+const fwb2 = new ExcelJS.Workbook();
+const fws2 = fwb2.addWorksheet("Fee rates");
+fws2.addRow(["SKU", "Product", "Shopee commission %", "Lazada commission %"]);
+fws2.addRow(["A-1", "", "12.5", ""]);
+fws2.addRow(["B-1", "", "", "8%"]);
+const feeSheet = Buffer.from(await fwb2.xlsx.writeBuffer());
+r = await api("/api/admin/marketplace/fee-rates/import?apply=1", { method: "POST", raw: feeSheet });
+check(r.status === 200 && r.data.applied && r.data.changes.length === 2, "fee sheet saves 2 product rates", JSON.stringify({ status: r.status, error: r.data.error, errors: r.data.errors, changes: r.data.changes?.map((c) => [c.sku, c.platform, c.to]) }));
+o = await orderIn("FEE-1");
+// A: 20 × 12.5% = 2.50, B: 20 × 10% default = 2.00 -> commission 4.50, total 7.50
+check(o.fees.parts.commission === 4.5 && o.fees.total === 7.5, "product's own rate beats the default: RM 7.50", JSON.stringify(o.fees.parts));
+const cost1 = await ledgerCost("FEE-1");
+check(o.revenue === 40 && o.cost === cost1 && o.profit === Math.round((40 - cost1 - 7.5) * 100) / 100, "profit = sales − cost from the ledger − fees", JSON.stringify({ revenue: o.revenue, cost: o.cost, profit: o.profit }));
+check(o.margin === Math.round((o.profit / 40) * 10000) / 100 && o.marginBeforeFees === Math.round(((40 - cost1) / 40) * 10000) / 100, "margin shown after and before fees");
+check((await api("/api/admin/marketplace/fee-rates/export")).status === 200, "fee rates sheet downloads");
+r = await api("/api/admin/marketplace/fee-rates");
+check(r.data.ownRates?.shopee === 1 && r.data.ownRates?.lazada === 1 && r.data.defaults?.shopee.perOrder === 1, "fee rates summary");
+
+await sync([{ ...feeOrder, fees: { commission: 3, transaction: 0.84, service: 1.2, affiliate: 2, shipping: 0, sellerVoucher: 1, other: -0.5 }, payout: 31.46 }]);
+o = await orderIn("FEE-1");
+check(o.fees.source === "sync" && o.fees.total === 7.54 && o.fees.parts.affiliate === 2 && o.payout === 31.46, "real fees from the push replace the estimate", JSON.stringify(o.fees));
+
+await sync([{ ...feeOrder, status: "returned" }]);
+o = await orderIn("FEE-1");
+check(o.revenue === 0 && o.cost === 0 && o.reversed && o.profit === -7.54, "returned: sales and cost reversed to 0, real fees remain as a loss", JSON.stringify({ revenue: o.revenue, cost: o.cost, profit: o.profit }));
+await sync([{ platform: "shopee", orderNo: "CAN-1", status: "cancelled", orderedAt: new Date().toISOString(), items: [{ sku: "A-1", qty: 1, unitPrice: 10 }] }]);
+o = await orderIn("CAN-1");
+check(o.revenue === 0 && o.fees.source === "none" && o.profit === 0, "cancelled with no fees: all zero");
+await sync([{ platform: "shopee", orderNo: "UNPAID-1", status: "unpaid", items: [{ sku: "A-1", qty: 1, unitPrice: 10 }] }]);
+o = await orderIn("UNPAID-1");
+check(o.profit === null && o.fees.source === "none", "unpaid: no profit yet");
+
+// No-stock SKUs (cloning service, review package)
+r = await api("/api/admin/inventory/mappings", { method: "POST", body: { platform: "shopee", platformSku: "CLONE-SVC", noStock: true } });
+check(r.status === 201, "map a SKU as no stock");
+const movesBefore = (await moves()).length;
+r = await sync([{ platform: "shopee", orderNo: "SVC-1", status: "completed", orderedAt: new Date().toISOString(), items: [{ sku: "CLONE-SVC", qty: 1, unitPrice: 15 }] }]);
+check(r.data.unmatchedSkus?.length === 0 && (await moves()).length === movesBefore, "no-stock SKU is known and never costed");
+o = await orderIn("SVC-1");
+check(o.revenue === 15 && o.cost === 0 && !o.costNote && o.items[0].noStock, "no-stock sale counts with zero cost");
+await sync([{ platform: "shopee", orderNo: "REV-1", status: "completed", orderedAt: new Date().toISOString(), items: [{ sku: "REVIEW-PKG", qty: 1, unitPrice: 5 }] }]);
+o = await orderIn("REV-1");
+check(o.unmatched[0] === "REVIEW-PKG" && o.costNote === "unknown SKU", "unknown SKU flagged on the order");
+const unmatchedBefore = (await api("/api/admin/inventory/sync-status")).data.unmatchedItems;
+r = await api("/api/admin/inventory/mappings", { method: "POST", body: { platform: "shopee", platformSku: "REVIEW-PKG", noStock: true } });
+check(r.data.attachedItems === 1 && (await orderIn("REV-1")).unmatched.length === 0, "mapping it as no stock fixes saved orders");
+check((await api("/api/admin/inventory/sync-status")).data.unmatchedItems === unmatchedBefore - 1, "unknown SKU count drops");
+r = await api("/api/admin/inventory/mappings");
+const svc = r.data.mappings?.find((m) => m.platformSku === "CLONE-SVC");
+check(svc?.noStock && svc.variantId === null && !r.data.unmatched.some((u) => u.sku === "REVIEW-PKG"), "mapping list shows no-stock SKUs");
+r = await api(`/api/admin/inventory/mappings/${svc.id}`, { method: "PUT", body: { variantId: A, packQty: 1 } });
+check(r.status === 200 && (await prisma.platformSku.findUnique({ where: { id: svc.id } })).noStock === false, "a no-stock mapping can be pointed at a product");
+
+// Filters, search, paging
+for (let i = 0; i < 30; i++) await sync([{ platform: "lazada", orderNo: `LZ-P${String(i).padStart(2, "0")}`, status: "completed", orderedAt: new Date(Date.now() - i * 60_000).toISOString(), items: [{ sku: "A-1", qty: 1, unitPrice: 10 }] }]);
+r = await listOrders({ platform: "lazada", pageSize: "25", page: "2" });
+check(r.data.total === 31 && r.data.orders.length === 6 && r.data.page === 2 && r.data.summary.orders === 31, "platform filter and paging: page 2 of 31 at 25 per page", `${r.data.total} / ${r.data.orders?.length}`);
+r = await listOrders({ pageSize: "13" });
+check(r.data.pageSize === 50, "rows per page defaults to 50");
+r = await listOrders({ q: "LZ-P07" });
+check(r.data.total === 1 && r.data.orders[0].orderNo === "LZ-P07", "search by order number");
+r = await listOrders({ q: "CLONE" });
+check(r.data.orders.some((x) => x.orderNo === "SVC-1"), "search by SKU");
+r = await listOrders({ status: "returned" });
+check(r.data.orders.every((x) => x.status === "returned") && r.data.total >= 2, "status filter");
+const tomorrow = new Date(Date.now() + 86_400_000).toISOString().slice(0, 10);
+check((await listOrders({ from: tomorrow })).data.total === 0, "date filter");
+r = await listOrders({ problem: "unmatched" });
+check(r.data.orders.every((x) => x.unmatched.length > 0), "unknown-SKU filter");
+r = await listOrders();
+const sum = r.data.summary;
+check(Math.abs(sum.profit - (sum.revenue - sum.cost - sum.fees)) < 0.011, "totals add up: profit = sales − cost − fees", JSON.stringify(sum));
 
 server.close();
 await prisma.$disconnect();

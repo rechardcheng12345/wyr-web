@@ -67,3 +67,14 @@ export const RETURN_DAYS = 7;
 export const REFUND_DAYS = 7;
 
 export const SYNC_STALE_HOURS = 24;
+
+/**
+ * Marketplace fee estimates, used for orders whose real fees haven't been sent or uploaded yet
+ * (src/fees.js). Percent of the selling price, plus a fixed amount per order. 0 until the owner fills
+ * them in from his fee sheet; a product's own commission rate (fee rates sheet) beats the default.
+ */
+export const MARKETPLACE_FEE_DEFAULTS = {
+  shopee: { commission: 0, transaction: 0, service: 0, perOrder: 0 },
+  lazada: { commission: 0, transaction: 0, service: 0, perOrder: 0 },
+  tiktok: { commission: 0, transaction: 0, service: 0, perOrder: 0 },
+};

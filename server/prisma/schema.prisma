@@ -101,6 +101,7 @@ model ProductVariant {
   marketplaceOrderItems MarketplaceOrderItem[]
   itemCost      ItemCost?
   costMovements CostMovement[]
+  feeRates      VariantFeeRate[]
 
   @@map("product_variants")
 }
@@ -343,14 +344,17 @@ enum SkuMatchMethod {
 // Cross-platform SKU mapping (Lazada SKUs often carry pack prefixes, e.g. wholesale3_black_nfcntag215 -> nfcntag215)
 model PlatformSku {
   id             Int             @id @default(autoincrement())
-  variantId      Int             @map("variant_id")
+  // Null only for a no-stock SKU.
+  variantId      Int?            @map("variant_id")
   platform       SkuPlatform
   platformSku    String          @map("platform_sku") @db.VarChar(120)
   externalItemId String?         @map("external_item_id") @db.VarChar(50)
   packQty        Int             @default(1) @map("pack_qty")
+  // A listing that sells no stock (a cloning service, a review package): known, but never costed.
+  noStock        Boolean         @default(false) @map("no_stock")
   matchMethod    SkuMatchMethod? @default(exact) @map("match_method")
   needsReview    Boolean?        @default(false) @map("needs_review")
-  variant        ProductVariant  @relation(fields: [variantId], references: [id])
+  variant        ProductVariant? @relation(fields: [variantId], references: [id], onDelete: Restrict)
 
   @@unique([platform, platformSku])
   @@map("platform_skus")
@@ -637,9 +641,11 @@ model MarketplaceOrderItem {
   name      String?          @db.VarChar(255)
   qty       Int
   unitPrice Decimal?         @map("unit_price") @db.Decimal(10, 2)
-  // Matched through platform_skus (pack SKUs multiply qty by pack_qty) or product_variants.sku; null = unknown SKU.
+  // Matched through platform_skus (pack SKUs multiply qty by pack_qty) or product_variants.sku; null = unknown
+  // SKU, unless noStock (a SKU mapped as selling no stock).
   variantId Int?             @map("variant_id")
   packQty   Int              @default(1) @map("pack_qty")
+  noStock   Boolean          @default(false) @map("no_stock")
   order     MarketplaceOrder @relation(fields: [orderId], references: [id], onDelete: Cascade)
   variant   ProductVariant?  @relation(fields: [variantId], references: [id], onDelete: SetNull)
 
@@ -682,4 +688,19 @@ model CostMovement {
   @@index([variantId, id])
   @@index([source, sourceId])
   @@map("cost_movements")
+}
+
+// A product's own marketplace commission rate, from the owner's fee sheet (src/fees.js). Without one,
+// the platform's default commission in Settings applies.
+model VariantFeeRate {
+  id            Int            @id @default(autoincrement())
+  variantId     Int            @map("variant_id")
+  platform      SkuPlatform
+  // Percent of the item's selling price, e.g. 11.5.
+  commissionPct Decimal        @map("commission_pct") @db.Decimal(5, 2)
+  updatedAt     DateTime       @default(now()) @updatedAt @map("updated_at") @db.Timestamp(0)
+  variant       ProductVariant @relation(fields: [variantId], references: [id], onDelete: Cascade)
+
+  @@unique([variantId, platform])
+  @@map("variant_fee_rates")
 }
