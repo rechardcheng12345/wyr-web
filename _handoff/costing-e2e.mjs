@@ -100,6 +100,14 @@ r = await api("/api/admin/costing/opening/import", { method: "POST", raw: good }
 check(r.data.changes?.length === 1 && r.data.missingCost?.[0]?.sku === "B-1" && !r.data.startedAt, "preview: 1 change, B-1 has no cost");
 r = await api("/api/admin/costing/opening/import?apply=1", { method: "POST", raw: good });
 check(r.status === 200 && r.data.applied && r.data.startedAt, "opening sheet starts costing");
+// Order times are stored to the whole second, so the start must be too, or a sale in the same second as
+// the upload (saved as hh:mm:ss.000) counts as before costing started and is never costed.
+const startRow = await prisma.setting.findUnique({ where: { key: "_costing_started_at" } });
+const startMs = Date.parse(startRow.value);
+check(startMs % 1000 === 0, "costing start saved to the whole second", startRow.value);
+await prisma.setting.update({ where: { key: "_costing_started_at" }, data: { value: new Date(startMs + 750).toISOString() } });
+check((await costing.costingStartedAt()).getTime() === startMs, "a start saved with milliseconds is read rounded down");
+await prisma.setting.update({ where: { key: "_costing_started_at" }, data: { value: startRow.value } });
 check(JSON.stringify(await state(A)) === JSON.stringify({ qty: 100, avg: 1 }), "A opening 100 @ 1.00");
 check((await api("/api/admin/costing/opening/export")).status === 200, "cost sheet downloads");
 
