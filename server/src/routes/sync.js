@@ -14,6 +14,8 @@ import { alertOversold, oversoldRows } from "../sync-health.js";
 //                          comes only from POST /stock. Each order may also carry what the platform charged and paid out: a "fees"
 //                          object (FEE_FIELDS below), "payout" and "payoutAt", for profit reporting.
 //                          Leaving them out keeps what was saved before; "fees": null clears the fees.
+//                          Once an income report has set an order's fees (fees_source "report"), pushes
+//                          leave its fees, payout and payout date alone.
 //   POST /api/sync/stock   a stock count: sets each SKU's on-hand qty to the number sent.
 // Both take ?dryRun=1 to see what would change without saving anything. Authenticated with the
 // SYNC_API_KEY env var, sent as "Authorization: Bearer <key>" or "X-API-Key: <key>".
@@ -244,6 +246,8 @@ async function syncOrder(order, apply) {
     // snapshot from before the lock wait would miss what the other push just wrote.
     const [found] = await tx.$queryRaw`SELECT id FROM marketplace_orders WHERE platform = ${order.platform} AND order_no = ${order.orderNo} FOR UPDATE`;
     const existing = found ? await tx.marketplaceOrder.findUnique({ where: { id: found.id }, include: { items: true } }) : null;
+    // Fees from an uploaded income report are the settled figures: a push never overwrites them.
+    if (existing?.feesSource === "report") order = { ...order, finance: {} };
 
     const result = !existing ? "created" : sameOrder(existing, order) ? "unchanged" : "updated";
     if (!apply || result === "unchanged") return { result };

@@ -3,11 +3,13 @@ import ExcelJS from "exceljs";
 import { requireAdmin } from "../auth.js";
 import { costingStartedAt } from "../costing.js";
 import { prisma } from "../db.js";
+import { CATEGORIES, ReportError, applyReport, inspect, parseConfig, planReport, previewOrders, readTables } from "../fee-reports.js";
 import { FEE_PARTS, PLATFORMS, commissionOverrides, defaultRates, marketplaceCosts, orderMoney } from "../fees.js";
 
 // Marketplace Orders page: synced Shopee/Lazada/TikTok orders with their sales, cost, fees and profit
 // (src/fees.js), filtered, searched and paged; totals cover every order the filters match. Also the fee
-// rates sheet: each product's own commission rate per platform.
+// rates sheet (each product's own commission rate per platform) and the income report upload
+// (src/fee-reports.js).
 
 export const adminMarketplaceRouter = Router();
 adminMarketplaceRouter.use(requireAdmin);
@@ -125,6 +127,82 @@ adminMarketplaceRouter.get("/fee-rates", async (_req, res, next) => {
     next(err);
   }
 });
+
+// ---------------------------------------------------------------------------
+// Income report upload. The file is sent as the raw body each time (inspect, preview, apply), with the
+// platform in the query and the column mapping as URI-encoded JSON in the X-Report-Config header.
+
+const rawFile = express.raw({ type: () => true, limit: "30mb" });
+
+function reportRequest(req) {
+  if (!PLATFORMS.includes(req.query.platform)) throw new ReportError("Pick the platform the report is from");
+  if (!req.body?.length) throw new ReportError("No file received");
+  const fileName = decodeURIComponent(String(req.get("X-File-Name") ?? "")).slice(0, 255);
+  let config = null;
+  const header = req.get("X-Report-Config");
+  if (header) {
+    try {
+      config = JSON.parse(decodeURIComponent(header));
+    } catch {
+      throw new ReportError("The column mapping couldn't be read");
+    }
+  }
+  return { platform: req.query.platform, fileName, config };
+}
+
+function reportRoute(fn) {
+  return async (req, res, next) => {
+    try {
+      await fn(req, res);
+    } catch (err) {
+      if (err instanceof ReportError) res.status(400).json({ error: err.message });
+      else next(err);
+    }
+  };
+}
+
+adminMarketplaceRouter.post(
+  "/reports/inspect",
+  rawFile,
+  reportRoute(async (req, res) => {
+    const { platform, fileName } = reportRequest(req);
+    const tables = await readTables(req.body, fileName);
+    const headerRow = req.query.headerRow == null || req.query.headerRow === "" ? undefined : Number(req.query.headerRow);
+    const preset = await prisma.feeReportPreset.findUnique({ where: { platform } });
+    res.json({ ...inspect(tables, { sheet: req.query.sheet, headerRow }), preset: preset?.config ?? null, categories: CATEGORIES });
+  }),
+);
+
+adminMarketplaceRouter.post(
+  "/reports/preview",
+  rawFile,
+  reportRoute(async (req, res) => {
+    const { platform, fileName, config } = reportRequest(req);
+    const plan = await planReport(await readTables(req.body, fileName), platform, parseConfig(config));
+    res.json(previewOrders(plan));
+  }),
+);
+
+adminMarketplaceRouter.post(
+  "/reports/apply",
+  rawFile,
+  reportRoute(async (req, res) => {
+    const { platform, fileName, config: raw } = reportRequest(req);
+    const config = parseConfig(raw);
+    const plan = await planReport(await readTables(req.body, fileName), platform, config);
+    if (!plan.counts.matched) throw new ReportError("None of the orders in this file are on the site yet. Push them first, then upload the report again.");
+    const updated = await applyReport(platform, fileName, config, plan);
+    res.json({ applied: true, updated, ...previewOrders(plan) });
+  }),
+);
+
+adminMarketplaceRouter.get(
+  "/reports/history",
+  reportRoute(async (_req, res) => {
+    const rows = await prisma.feeReportImport.findMany({ orderBy: { id: "desc" }, take: 20 });
+    res.json(rows.map((r) => ({ ...r, feesTotal: num(r.feesTotal), payoutTotal: num(r.payoutTotal) })));
+  }),
+);
 
 // ---------------------------------------------------------------------------
 // Fee rates sheet: one row per product variant, a commission % column per platform. Blank means the

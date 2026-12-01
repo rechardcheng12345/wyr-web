@@ -27,6 +27,7 @@ for (const t of [
   "cost_movements", "item_costs", "stock_movements", "marketplace_order_items", "marketplace_orders", "platform_skus",
   "document_lines", "documents", "clients", "order_items", "payments", "orders",
   "purchase_receipt_costs", "purchase_receipt_lines", "purchase_receipts", "purchase_order_lines", "purchase_orders", "variant_fee_rates",
+  "fee_report_presets", "fee_report_imports",
   "inventory", "product_variants", "products", "stores", "settings",
 ]) {
   await prisma.$executeRawUnsafe(`DELETE FROM \`${t}\``);
@@ -329,6 +330,118 @@ check(r.data.orders.every((x) => x.unmatched.length > 0), "unknown-SKU filter");
 r = await listOrders();
 const sum = r.data.summary;
 check(Math.abs(sum.profit - (sum.revenue - sum.cost - sum.fees)) < 0.011, "totals add up: profit = sales − cost − fees", JSON.stringify(sum));
+
+// --- Phase 4: income report upload ------------------------------------------------------------------
+// No real Shopee/Lazada/TikTok report was available, so these files are SYNTHETIC: one in each layout the
+// importer supports (a column per fee; a fee-type column). They test the importer, not any platform's format.
+const reports = await import(`${SRC}fee-reports.js`);
+check(reports.amount("RM -3.20") === -3.2 && reports.amount("(1,234.50)") === -1234.5 && reports.amount("-") === null && Number.isNaN(reports.amount("abc")), "amounts read as exports write them");
+check(reports.payoutDate("30/11/2026 14:05").toISOString() === "2026-11-30T06:05:00.000Z" && reports.payoutDate("2026-11-30").toISOString() === "2026-11-29T16:00:00.000Z" && reports.payoutDate("soon") === undefined, "payout dates in Malaysia time");
+check(JSON.stringify(reports.parseCsv('a;b\n"x;1";"say ""hi"""\n')) === JSON.stringify([["a", "b"], ["x;1", 'say "hi"']]), "CSV: separators, quotes");
+check(reports.orderNumber(267409447040544) === "267409447040544" && reports.orderNumber("'261128QK3M1A9 ") === "261128QK3M1A9", "order numbers: long digits and leading quotes");
+
+const reportApi = (step, platform, buffer, { config, name = "report.xlsx", query = {} } = {}) =>
+  api(`/api/admin/marketplace/reports/${step}?${new URLSearchParams({ platform, ...query })}`, {
+    method: "POST",
+    raw: buffer,
+    headers: { "X-File-Name": encodeURIComponent(name), ...(config && { "X-Report-Config": encodeURIComponent(JSON.stringify(config)) }) },
+  });
+
+await sync([
+  { platform: "shopee", orderNo: "RPT-1", status: "completed", orderedAt: new Date().toISOString(), items: [{ sku: "A-1", qty: 2, unitPrice: 15 }] },
+  { platform: "shopee", orderNo: "RPT-2", status: "completed", orderedAt: new Date().toISOString(), items: [{ sku: "A-1", qty: 1, unitPrice: 30 }], fees: { commission: 9 } },
+]);
+
+const rwb = new ExcelJS.Workbook();
+const rws = rwb.addWorksheet("Income");
+rws.addRow(["Synthetic test report (not a real platform format)"]);
+rws.addRow(["Period", "2026-11-01 - 2026-11-30"]);
+rws.addRow([]);
+rws.addRow(["Order ID", "Buyer", "Commission Fee", "Transaction Fee", "Service Fee", "AMS Commission", "Adjustment", "Payout Amount", "Payout Date"]);
+rws.addRow(["RPT-1", "Tan", -3, -0.9, -1.5, -2, 0, 22.6, "2026-11-30 09:00"]);
+rws.addRow(["RPT-1", "Tan", 0, 0, 0, 0, 1.2, 1.2, "2026-11-30 09:00"]); // an adjustment line for the same order
+rws.addRow(["RPT-2", "Lim", "RM -3.00", "-0.90", "(1.50)", "", "", "24.60", "30/11/2026"]);
+rws.addRow(["NOT-ON-SITE", "Wong", -1, -1, -1, 0, 0, 10, "2026-11-30"]);
+rws.addRow(["", "", -5, 0, 0, 0, 0, 0, ""]);
+rws.addRow(["RPT-2", "Lim", "abc", 0, 0, 0, 0, 0, "2026-11-30"]);
+const wideFile = Buffer.from(await rwb.xlsx.writeBuffer());
+
+r = await reportApi("inspect", "shopee", wideFile);
+check(r.status === 200 && r.data.headerRow === 3 && r.data.columns[0].name === "Order ID" && r.data.columns[2].numeric && !r.data.columns[1].numeric && r.data.preset === null, "inspect finds the heading row under the title rows", JSON.stringify({ headerRow: r.data.headerRow, cols: r.data.columns?.map((c) => c.name) }));
+const wideConfig = {
+  sheet: "Income",
+  headerRow: 3,
+  orderCol: 0,
+  layout: "wide",
+  columns: { 2: "commission", 3: "transaction", 4: "service", 5: "affiliate", 6: "other", 7: "payout" },
+  payoutDateCol: 8,
+  negativeIsCharge: true,
+  headerNames: r.data.columns.map((c) => c.name),
+};
+r = await reportApi("preview", "shopee", wideFile, { config: { ...wideConfig, orderCol: null } });
+check(r.status === 400 && /order number/.test(r.data.error), "a mapping without the order number column is refused");
+r = await reportApi("preview", "shopee", wideFile, { config: wideConfig });
+const p1 = r.data.orders?.find((o) => o.orderNo === "RPT-1");
+const p2 = r.data.orders?.find((o) => o.orderNo === "RPT-2");
+check(r.data.counts?.orders === 3 && r.data.counts.matched === 2 && r.data.counts.notFound === 1 && r.data.counts.noOrderNo === 1 && r.data.counts.badAmounts === 1, "preview counts: 3 orders, 2 on the site, 1 not, 1 row without order no, 1 bad amount", JSON.stringify(r.data.counts));
+// RPT-1: 3 + 0.9 + 1.5 + 2 − 1.2 (adjustment credited) = 6.20; payout 22.6 + 1.2
+check(p1?.total === 6.2 && p1.parts.affiliate === 2 && p1.parts.other === -1.2 && p1.payout === 23.8 && p1.before?.source === "estimate", "two rows of one order summed; negatives flipped; credit stays negative", JSON.stringify(p1));
+check(p2?.total === 5.4 && p2.before?.source === "sync" && p2.before.total === 9, "text amounts read; pushed fees shown as the current figure", JSON.stringify(p2));
+check((await prisma.marketplaceOrder.findFirst({ where: { orderNo: "RPT-1" } })).feesSource === null, "preview saves nothing");
+
+r = await reportApi("apply", "shopee", wideFile, { config: wideConfig, name: "Income Nov.xlsx" });
+check(r.status === 200 && r.data.updated === 2, "apply saves 2 orders");
+const saved1 = await prisma.marketplaceOrder.findFirst({ where: { orderNo: "RPT-1" } });
+check(saved1.feesSource === "report" && Number(saved1.feeAffiliate) === 2 && Number(saved1.feeOther) === -1.2 && Number(saved1.payout) === 23.8 && saved1.paidOutAt?.toISOString() === "2026-11-30T01:00:00.000Z", "fees, payout and payout date saved", JSON.stringify({ src: saved1.feesSource, payout: saved1.payout, at: saved1.paidOutAt }));
+o = await orderIn("RPT-1");
+check(o.fees.source === "report" && o.fees.total === 6.2 && o.profit === Math.round((30 - o.cost - 6.2) * 100) / 100, "order page uses the report's fees in profit");
+r = await api("/api/admin/marketplace/reports/history");
+check(r.data[0]?.fileName === "Income Nov.xlsx" && r.data[0].ordersUpdated === 2 && r.data[0].notFound === 1 && r.data[0].feesTotal === 11.6, "upload history", JSON.stringify(r.data[0]));
+
+await sync([{ platform: "shopee", orderNo: "RPT-2", status: "returned", orderedAt: new Date().toISOString(), items: [{ sku: "A-1", qty: 1, unitPrice: 30 }], fees: { commission: 99 }, payout: 1 }]);
+const saved2 = await prisma.marketplaceOrder.findFirst({ where: { orderNo: "RPT-2" } });
+check(saved2.status === "returned" && saved2.feesSource === "report" && Number(saved2.feeCommission) === 3 && Number(saved2.payout) === 24.6, "a later push changes the status but never the report's fees", JSON.stringify({ status: saved2.status, c: saved2.feeCommission, payout: saved2.payout }));
+
+r = await reportApi("inspect", "shopee", wideFile);
+check(r.data.preset?.orderCol === 0 && r.data.preset.columns["5"] === "affiliate" && r.data.preset.headerNames[5] === "AMS Commission", "mapping saved for the next Shopee report");
+
+// Long layout: a fee-type column, as CSV, with a 15-digit order number
+await sync([{ platform: "lazada", orderNo: "267409447040544", status: "completed", orderedAt: new Date().toISOString(), items: [{ sku: "A-1", qty: 2, unitPrice: 10 }] }]);
+const csv = [
+  "﻿Order No.,Fee Name,Amount,Release Date",
+  "267409447040544,Item Price Credit,20.00,2026-11-28",
+  "267409447040544,Commission,-1.50,2026-11-28",
+  '267409447040544,Payment Fee,"-0.60",2026-11-28',
+  "267409447040544,Affiliate Commission,-0.80,2026-11-28",
+  "267409447040544,Mystery Charge,-0.10,2026-11-28",
+  "999999999999999,Commission,-1.00,2026-11-28",
+].join("\r\n");
+const longFile = Buffer.from(csv, "utf8");
+r = await reportApi("inspect", "lazada", longFile, { name: "statement.csv" });
+const typeCol = r.data.columns?.find((c) => c.name === "Fee Name");
+check(r.data.headerRow === 0 && typeCol?.distinct?.includes("Payment Fee") && r.data.columns[2].numeric, "CSV inspect lists the fee types", JSON.stringify(typeCol?.distinct));
+const longConfig = {
+  sheet: r.data.sheet,
+  headerRow: 0,
+  orderCol: 0,
+  layout: "long",
+  typeCol: 1,
+  amountCol: 2,
+  types: { "Item Price Credit": "ignore", Commission: "commission", "Payment Fee": "transaction", "Affiliate Commission": "affiliate" },
+  payoutDateCol: 3,
+  negativeIsCharge: true,
+  headerNames: r.data.columns.map((c) => c.name),
+};
+r = await reportApi("preview", "lazada", longFile, { config: longConfig, name: "statement.csv" });
+const lz = r.data.orders?.find((x) => x.orderNo === "267409447040544");
+check(lz?.total === 2.9 && lz.parts.affiliate === 0.8 && lz.id && r.data.unmappedTypes?.[0]?.value === "Mystery Charge" && r.data.counts.notFound === 1, "fee lines mapped by type; unmapped types reported", JSON.stringify({ lz, unmapped: r.data.unmappedTypes }));
+r = await reportApi("apply", "lazada", longFile, { config: longConfig, name: "statement.csv" });
+check(r.status === 200 && (await orderIn("267409447040544")).fees.source === "report", "long-layout report applied");
+
+r = await reportApi("apply", "tiktok", wideFile, { config: wideConfig });
+check(r.status === 400 && /None of the orders/.test(r.data.error), "a report with no orders on the site saves nothing");
+r = await reportApi("inspect", "shopee", Buffer.from([0xd0, 0xcf, 0x11, 0xe0, 0, 0, 0, 0]), { name: "old.xls" });
+check(r.status === 400 && /\.xls/.test(r.data.error), "old .xls files are refused with a clear message");
 
 server.close();
 await prisma.$disconnect();

@@ -1,4 +1,4 @@
-import { AlertTriangle, ChevronDown, ChevronLeft, ChevronRight, Download, FileSpreadsheet, Info, Loader2, RefreshCw, Search } from "lucide-react";
+import { AlertTriangle, ChevronDown, ChevronLeft, ChevronRight, Download, FileSpreadsheet, FileUp, Info, Loader2, RefreshCw, Search } from "lucide-react";
 import { Fragment, useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { Button } from "@/components/ui/button";
@@ -9,6 +9,7 @@ import { Modal } from "../components/Modal";
 import { PageHeader } from "../components/PageHeader";
 import { StatCard } from "../components/StatCard";
 import { formatNumber, formatRM } from "../format";
+import { FeeReportDialog } from "../components/FeeReportDialog";
 import { downloadFeeSheet, getFeeRates, importFeeSheet, listMarketplaceOrders } from "../services/marketplaceService";
 
 // Synced Shopee/Lazada/TikTok orders with what each one made: sales, cost (from the costing ledger),
@@ -45,7 +46,18 @@ function StatusPill({ status }) {
 
 function FeeSourceTag({ source }) {
   if (source === "estimate") return <span className="rounded bg-amber-100 px-1 py-px text-[10px] font-semibold text-amber-800 uppercase">est.</span>;
-  if (source === "sync" || source === "report") return <span className="rounded bg-emerald-100 px-1 py-px text-[10px] font-semibold text-emerald-800 uppercase">actual</span>;
+  if (source === "report")
+    return (
+      <span className="rounded bg-emerald-100 px-1 py-px text-[10px] font-semibold text-emerald-800 uppercase" title="Actual, from an uploaded income report">
+        report
+      </span>
+    );
+  if (source === "sync")
+    return (
+      <span className="rounded bg-emerald-50 px-1 py-px text-[10px] font-semibold text-emerald-700 uppercase" title="Actual, sent with the order by your pump">
+        pushed
+      </span>
+    );
   return null;
 }
 
@@ -63,6 +75,7 @@ export function MarketplaceOrdersPage() {
   const [notice, setNotice] = useState("");
   const [open, setOpen] = useState(() => new Set());
   const [sheetFile, setSheetFile] = useState(null);
+  const [reportOpen, setReportOpen] = useState(false);
   const [downloading, setDownloading] = useState(false);
   const sheetInput = useRef(null);
 
@@ -126,9 +139,18 @@ export function MarketplaceOrdersPage() {
     <>
       <PageHeader
         title="Marketplace Orders"
-        description="Shopee, Lazada and TikTok orders pushed to the site, with what each made after cost and fees. Fees are actual when your pump sends them, otherwise estimated from the fee rates."
+        description="Shopee, Lazada and TikTok orders pushed to the site, with what each made after cost and fees. Fees are actual from an income report or your pump, otherwise estimated from the fee rates."
         actions={
           <>
+            <Button
+              onClick={() => {
+                setNotice("");
+                setReportOpen(true);
+              }}
+            >
+              <FileUp />
+              Upload income report
+            </Button>
             <Button variant="outline" onClick={onDownloadSheet} disabled={downloading}>
               {downloading ? <Loader2 className="animate-spin" /> : <Download />}
               Fee rates sheet
@@ -316,6 +338,16 @@ export function MarketplaceOrdersPage() {
         )}
       </div>
 
+      {reportOpen && (
+        <FeeReportDialog
+          onClose={() => setReportOpen(false)}
+          onApplied={(message) => {
+            setReportOpen(false);
+            setNotice(message);
+            load();
+          }}
+        />
+      )}
       {sheetFile && (
         <FeeSheetDialog
           file={sheetFile}

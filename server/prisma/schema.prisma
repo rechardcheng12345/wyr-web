@@ -704,3 +704,29 @@ model VariantFeeRate {
   @@unique([variantId, platform])
   @@map("variant_fee_rates")
 }
+
+// How a platform's income/settlement report maps onto order fees (src/fee-reports.js): which sheet,
+// header row, order number column and fee columns. Saved on each import, so the next one is one click.
+model FeeReportPreset {
+  platform  SkuPlatform @id
+  config    Json
+  updatedAt DateTime    @default(now()) @updatedAt @map("updated_at") @db.Timestamp(0)
+
+  @@map("fee_report_presets")
+}
+
+// One applied income report upload, for the history list.
+model FeeReportImport {
+  id            Int         @id @default(autoincrement())
+  platform      SkuPlatform
+  fileName      String      @map("file_name") @db.VarChar(255)
+  ordersUpdated Int         @map("orders_updated")
+  notFound      Int         @map("not_found")
+  // RM: total fees and total payout in the file, for the orders that were updated.
+  feesTotal     Decimal     @map("fees_total") @db.Decimal(12, 2)
+  payoutTotal   Decimal?    @map("payout_total") @db.Decimal(12, 2)
+  createdAt     DateTime    @default(now()) @map("created_at") @db.Timestamp(0)
+
+  @@index([platform, id])
+  @@map("fee_report_imports")
+}

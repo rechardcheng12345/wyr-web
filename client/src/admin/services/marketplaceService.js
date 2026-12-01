@@ -24,6 +24,31 @@ export async function downloadFeeSheet() {
   URL.revokeObjectURL(url);
 }
 
+/**
+ * Income report upload. step: "inspect" (columns and the saved mapping), "preview" or "apply".
+ * opts: { sheet, headerRow } for inspect; config (the column mapping) for preview and apply.
+ */
+export async function sendFeeReport(step, platform, file, { config, sheet, headerRow } = {}) {
+  const qs = new URLSearchParams({ platform, ...(sheet != null && { sheet }), ...(headerRow != null && { headerRow: String(headerRow) }) });
+  const res = await fetch(`${API_BASE}/api/admin/marketplace/reports/${step}?${qs}`, {
+    method: "POST",
+    credentials: "include",
+    headers: {
+      "Content-Type": "application/octet-stream",
+      "X-File-Name": encodeURIComponent(file.name),
+      ...(config && { "X-Report-Config": encodeURIComponent(JSON.stringify(config)) }),
+    },
+    body: file,
+  });
+  const data = await res.json().catch(() => null);
+  if (!res.ok) throw new Error(data?.error ?? `Upload failed (${res.status})`);
+  return data;
+}
+
+export function listReportImports() {
+  return adminRequest("/api/admin/marketplace/reports/history");
+}
+
 /** Uploads a filled-in fee rates sheet. apply=false only previews; apply=true saves. */
 export async function importFeeSheet(file, apply) {
   const res = await fetch(`${API_BASE}/api/admin/marketplace/fee-rates/import${apply ? "?apply=1" : ""}`, {
