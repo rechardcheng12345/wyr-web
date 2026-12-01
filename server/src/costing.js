@@ -39,8 +39,17 @@ async function lockItems(tx, variantIds) {
   return new Map(rows.map((r) => [Number(r.variantId), { qty: Number(r.qty), avg: num(r.avgCost) }]));
 }
 
-/** The movement a change makes to an item's state: its unit cost and the state after it. Pure. */
-export function nextState(state, qty, unitCost = null) {
+/**
+ * The movement a change makes to an item's state: its unit cost and the state after it. Pure.
+ * Pieces going out leave at the average, except with atCost: taking back pieces that came in at a known
+ * cost (an undone purchase receipt) removes exactly their value, so the average is as if they never came.
+ */
+export function nextState(state, qty, unitCost = null, atCost = false) {
+  if (qty < 0 && atCost && unitCost != null && state.avg != null) {
+    const left = state.qty + qty;
+    const avg = left > 0 ? Math.max(0, (state.qty * state.avg + qty * unitCost) / left) : state.avg;
+    return { unitCost, qty: left, avg: round4(avg) };
+  }
   if (qty < 0) return { unitCost: state.avg, qty: state.qty + qty, avg: state.avg };
   const cost = unitCost ?? state.avg;
   let avg = state.avg;
@@ -51,8 +60,8 @@ export function nextState(state, qty, unitCost = null) {
 }
 
 /**
- * Applies movements in order: [{ variantId, qty, unitCost?, source, sourceId?, note? }]. unitCost is only
- * used for pieces coming in; pieces going out always leave at the current average.
+ * Applies movements in order: [{ variantId, qty, unitCost?, atCost?, source, sourceId?, note? }]. unitCost
+ * is used for pieces coming in; pieces going out leave at the current average unless atCost (see nextState).
  */
 export async function recordMoves(tx, moves) {
   moves = moves.filter((m) => m.qty !== 0);
@@ -64,7 +73,7 @@ export async function recordMoves(tx, moves) {
   const rows = [];
   for (const m of moves) {
     const state = states.get(m.variantId);
-    const next = nextState(state, m.qty, m.unitCost ?? null);
+    const next = nextState(state, m.qty, m.unitCost ?? null, m.atCost === true);
     rows.push({
       variantId: m.variantId,
       qty: m.qty,
@@ -162,19 +171,37 @@ export async function costWebsiteOrder(orderId) {
   }
 }
 
-/** A received purchase order adds its linked lines at their unit cost. */
-export async function costPurchase(tx, purchaseOrderId) {
+/** A purchase receipt adds its pieces of linked products at their landed cost. Ledger source "purchase", id = receipt. */
+export async function costReceipt(tx, receiptId) {
   if (!(await costingStartedAt(tx))) return [];
-  const already = await tx.costMovement.count({ where: { source: "purchase", sourceId: purchaseOrderId } });
+  const already = await tx.costMovement.count({ where: { source: "purchase", sourceId: receiptId } });
   if (already) return [];
-  const po = await tx.purchaseOrder.findUnique({
-    where: { id: purchaseOrderId },
-    select: { poNumber: true, lines: { where: { variantId: { not: null } }, orderBy: { id: "asc" }, select: { qty: true, unitCost: true, ...ITEM_VARIANT } } },
+  const receipt = await tx.purchaseReceipt.findUnique({
+    where: { id: receiptId },
+    select: {
+      purchaseOrder: { select: { poNumber: true } },
+      lines: { orderBy: { id: "asc" }, select: { qty: true, landedUnitCost: true, line: { select: ITEM_VARIANT } } },
+    },
   });
   return recordMoves(
     tx,
-    po.lines.filter((l) => physical(l.variant)).map((l) => ({ variantId: l.variantId, qty: l.qty, unitCost: l.unitCost.toNumber(), source: "purchase", sourceId: purchaseOrderId, note: po.poNumber })),
+    receipt.lines
+      .filter((l) => l.line.variantId != null && l.qty > 0 && physical(l.line.variant))
+      .map((l) => ({ variantId: l.line.variantId, qty: l.qty, unitCost: l.landedUnitCost.toNumber(), source: "purchase", sourceId: receiptId, note: receipt.purchaseOrder.poNumber })),
   );
+}
+
+/** Takes an undone receipt's pieces back out at the cost they came in at. Call before deleting the receipt. */
+export async function reverseReceipt(tx, receiptId, note) {
+  const rows = await tx.$queryRaw`
+    SELECT variant_id AS variantId, SUM(qty) AS qty, SUM(qty * unit_cost) AS value
+    FROM cost_movements WHERE source = 'purchase' AND source_id = ${receiptId}
+    GROUP BY variant_id FOR UPDATE`;
+  const moves = rows
+    .map((r) => ({ variantId: Number(r.variantId), pieces: Number(r.qty), value: num(r.value) }))
+    .filter((r) => r.pieces > 0)
+    .map((r) => ({ variantId: r.variantId, qty: -r.pieces, unitCost: r.value == null ? null : r.value / r.pieces, atCost: true, source: "purchase", sourceId: receiptId, note }));
+  return recordMoves(tx, moves);
 }
 
 /**

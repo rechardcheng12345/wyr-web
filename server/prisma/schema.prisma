@@ -356,39 +356,95 @@ model PlatformSku {
   @@map("platform_skus")
 }
 
+// A purchase is recorded when it's paid (the owner pays suppliers on ordering; there's no PO step).
+// Goods then arrive in one or more receipts.
 enum PurchaseOrderStatus {
-  draft
-  ordered
+  paid
+  partly_received
   received
   cancelled
 }
 
 model PurchaseOrder {
-  id         Int                 @id @default(autoincrement())
-  poNumber   String              @unique @map("po_number") @db.VarChar(30)
-  supplier   String              @db.VarChar(150)
-  orderDate  DateTime            @map("order_date") @db.Date
-  status     PurchaseOrderStatus @default(draft)
-  notes      String?             @db.Text
-  createdAt  DateTime            @default(now()) @map("created_at") @db.Timestamp(0)
-  receivedAt DateTime?           @map("received_at") @db.Timestamp(0)
-  lines      PurchaseOrderLine[]
+  id           Int                 @id @default(autoincrement())
+  poNumber     String              @unique @map("po_number") @db.VarChar(30)
+  supplier     String              @db.VarChar(150)
+  // The date it was paid.
+  orderDate    DateTime            @map("order_date") @db.Date
+  status       PurchaseOrderStatus @default(paid)
+  // Currency the supplier was paid in, and RM per 1 unit of it at the rate paid (1 for MYR).
+  currency     String              @default("MYR") @db.VarChar(3)
+  exchangeRate Decimal             @default(1) @map("exchange_rate") @db.Decimal(12, 6)
+  paymentRef   String?             @map("payment_ref") @db.VarChar(100)
+  notes        String?             @db.Text
+  createdAt    DateTime            @default(now()) @map("created_at") @db.Timestamp(0)
+  // When the last of the goods arrived.
+  receivedAt   DateTime?           @map("received_at") @db.Timestamp(0)
+  lines        PurchaseOrderLine[]
+  receipts     PurchaseReceipt[]
 
   @@map("purchase_orders")
 }
 
 model PurchaseOrderLine {
-  id              Int             @id @default(autoincrement())
-  purchaseOrderId Int             @map("purchase_order_id")
-  variantId       Int?            @map("variant_id")
-  sku             String?         @db.VarChar(80)
-  description     String          @db.VarChar(255)
+  id              Int                   @id @default(autoincrement())
+  purchaseOrderId Int                   @map("purchase_order_id")
+  variantId       Int?                  @map("variant_id")
+  sku             String?               @db.VarChar(80)
+  description     String                @db.VarChar(255)
   qty             Int
-  unitCost        Decimal         @map("unit_cost") @db.Decimal(10, 2)
-  purchaseOrder   PurchaseOrder   @relation(fields: [purchaseOrderId], references: [id], onDelete: Cascade)
-  variant         ProductVariant? @relation(fields: [variantId], references: [id], onDelete: SetNull)
+  // Price per piece in the purchase's currency, as paid.
+  unitPrice       Decimal               @map("unit_price") @db.Decimal(12, 4)
+  // The same in RM (unit price × exchange rate): goods only, before freight and other extra costs.
+  unitCost        Decimal               @map("unit_cost") @db.Decimal(12, 4)
+  purchaseOrder   PurchaseOrder         @relation(fields: [purchaseOrderId], references: [id], onDelete: Cascade)
+  variant         ProductVariant?       @relation(fields: [variantId], references: [id], onDelete: SetNull)
+  receiptLines    PurchaseReceiptLine[]
 
   @@map("purchase_order_lines")
+}
+
+// One delivery of a purchase. Its extra costs (freight, duty, charges) are spread over the goods in
+// this delivery by value, giving each piece its landed cost, which is what costing averages.
+model PurchaseReceipt {
+  id              Int                   @id @default(autoincrement())
+  purchaseOrderId Int                   @map("purchase_order_id")
+  receivedOn      DateTime              @map("received_on") @db.Date
+  note            String?               @db.VarChar(255)
+  createdAt       DateTime              @default(now()) @map("created_at") @db.Timestamp(0)
+  purchaseOrder   PurchaseOrder         @relation(fields: [purchaseOrderId], references: [id], onDelete: Cascade)
+  lines           PurchaseReceiptLine[]
+  costs           PurchaseReceiptCost[]
+
+  @@index([purchaseOrderId])
+  @@map("purchase_receipts")
+}
+
+model PurchaseReceiptLine {
+  id             Int               @id @default(autoincrement())
+  receiptId      Int               @map("receipt_id")
+  lineId         Int               @map("line_id")
+  qty            Int
+  // RM per piece: goods cost plus this piece's share of the receipt's extra costs.
+  landedUnitCost Decimal           @map("landed_unit_cost") @db.Decimal(12, 4)
+  receipt        PurchaseReceipt   @relation(fields: [receiptId], references: [id], onDelete: Cascade)
+  line           PurchaseOrderLine @relation(fields: [lineId], references: [id], onDelete: Cascade)
+
+  @@index([receiptId])
+  @@index([lineId])
+  @@map("purchase_receipt_lines")
+}
+
+model PurchaseReceiptCost {
+  id        Int             @id @default(autoincrement())
+  receiptId Int             @map("receipt_id")
+  label     String          @db.VarChar(100)
+  // RM.
+  amount    Decimal         @db.Decimal(10, 2)
+  receipt   PurchaseReceipt @relation(fields: [receiptId], references: [id], onDelete: Cascade)
+
+  @@index([receiptId])
+  @@map("purchase_receipt_costs")
 }
 
 model Setting {
@@ -615,7 +671,7 @@ model CostMovement {
   unitCost  Decimal?       @map("unit_cost") @db.Decimal(12, 4)
   // opening | adjustment | purchase | website | marketplace | b2b
   source    String         @db.VarChar(20)
-  // The purchase order, website order, marketplace order or delivery order behind it.
+  // The purchase receipt, website order, marketplace order or delivery order behind it.
   sourceId  Int?           @map("source_id")
   qtyAfter  Int            @map("qty_after")
   avgAfter  Decimal?       @map("avg_after") @db.Decimal(12, 4)

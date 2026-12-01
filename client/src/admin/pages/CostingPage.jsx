@@ -255,18 +255,18 @@ export function CostingPage() {
 
             {s.receivedQty === 0 ? (
               <p className="bg-muted/50 text-muted-foreground mt-4 rounded-lg px-4 py-3 text-sm">
-                No received purchases for this item yet{s.onOrderQty ? ` (${formatNumber(s.onOrderQty)} on order)` : ""}. Enter the goods cost below, or{" "}
+                No goods received for this item yet{s.onOrderQty ? ` (${formatNumber(s.onOrderQty)} paid, on the way)` : ""}. Enter the goods cost below, or{" "}
                 <Link to="/system/purchasing" className="text-primary font-medium hover:underline">
-                  record a purchase order
+                  record a purchase
                 </Link>{" "}
                 and receive it.
               </p>
             ) : (
               <div className="mt-4 grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
-                <Metric label="Average goods price" value={rm4(s.avgUnitCost)} hint={`Weighted over ${formatNumber(s.receivedQty)} pcs · ${s.poCount} PO${s.poCount === 1 ? "" : "s"}`} highlight />
-                <Metric label="Last price paid" value={rm4(s.lastUnitCost)} hint={`${s.lastSupplier} · ${formatDate(s.lastDate)}`} />
-                <Metric label="Lowest / highest" value={`${rm4(s.minUnitCost)} / ${rm4(s.maxUnitCost)}`} hint="Per piece" />
-                <Metric label="Total spent" value={formatRM(s.totalSpend)} hint={s.onOrderQty ? `${formatNumber(s.onOrderQty)} more pcs on order` : "Received POs"} />
+                <Metric label="Average landed cost" value={rm4(s.avgUnitCost)} hint={`All ${formatNumber(s.receivedQty)} pcs ever received · ${s.poCount} purchase${s.poCount === 1 ? "" : "s"}`} highlight />
+                <Metric label="Last landed cost" value={rm4(s.lastUnitCost)} hint={`${s.lastSupplier} · ${formatDate(s.lastDate)}`} />
+                <Metric label="Lowest / highest" value={`${rm4(s.minUnitCost)} / ${rm4(s.maxUnitCost)}`} hint="Landed, per piece" />
+                <Metric label="Total landed" value={formatRM(s.totalSpend)} hint={s.onOrderQty ? `${formatNumber(s.onOrderQty)} more pcs paid, on the way` : "Goods received"} />
               </div>
             )}
 
@@ -276,7 +276,7 @@ export function CostingPage() {
                   <thead className="bg-muted/60 text-muted-foreground text-left text-xs font-semibold tracking-wide uppercase">
                     <tr>
                       <th className="px-3 py-2">Date</th>
-                      <th className="px-3 py-2">PO</th>
+                      <th className="px-3 py-2">Purchase</th>
                       <th className="px-3 py-2">Supplier</th>
                       <th className="px-3 py-2">Status</th>
                       <th className="px-3 py-2 text-right">Qty</th>
@@ -292,7 +292,7 @@ export function CostingPage() {
                         <td className="px-3 py-2">{h.supplier}</td>
                         <td className="px-3 py-2">
                           <span className={cn("rounded-md px-2 py-0.5 text-xs font-medium", h.status === "received" ? "bg-emerald-50 text-emerald-700" : "bg-blue-50 text-blue-700")}>
-                            {h.status === "received" ? "Received" : "On order (not averaged)"}
+                            {h.status === "received" ? "Received" : "Paid, on the way (not averaged)"}
                           </span>
                         </td>
                         <td className="px-3 py-2 text-right tabular-nums">{formatNumber(h.qty)}</td>

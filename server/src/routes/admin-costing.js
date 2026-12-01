@@ -31,27 +31,34 @@ function summarize(lines) {
   };
 }
 
+/**
+ * Purchase history per piece: one "received" row per receipt line, at its landed cost and dated when it
+ * arrived, plus one "ordered" row for pieces paid for but still on the way (not averaged).
+ */
 async function purchaseLines(where) {
-  const rows = await prisma.purchaseOrderLine.findMany({
-    where: { ...where, variantId: { not: null }, purchaseOrder: { status: { in: ["received", "ordered"] } } },
+  const lines = await prisma.purchaseOrderLine.findMany({
+    // where goes last: its variantId must narrow the "linked lines only" filter, not be replaced by it.
+    where: { variantId: { not: null }, purchaseOrder: { status: { not: "cancelled" } }, ...where },
     select: {
       variantId: true,
       qty: true,
       unitCost: true,
-      purchaseOrder: { select: { id: true, poNumber: true, supplier: true, orderDate: true, status: true, receivedAt: true } },
+      purchaseOrder: { select: { id: true, poNumber: true, supplier: true, orderDate: true } },
+      receiptLines: { orderBy: { id: "asc" }, select: { qty: true, landedUnitCost: true, receipt: { select: { id: true, receivedOn: true } } } },
     },
   });
-  return rows.map((r) => ({
-    variantId: r.variantId,
-    qty: r.qty,
-    unitCost: r.unitCost.toNumber(),
-    poId: r.purchaseOrder.id,
-    poNumber: r.purchaseOrder.poNumber,
-    supplier: r.purchaseOrder.supplier,
-    orderDate: r.purchaseOrder.orderDate.toISOString().slice(0, 10),
-    status: r.purchaseOrder.status,
-    receivedAt: r.purchaseOrder.receivedAt,
-  }));
+  const rows = [];
+  for (const l of lines) {
+    const po = l.purchaseOrder;
+    const base = { variantId: l.variantId, goodsCost: l.unitCost.toNumber(), poId: po.id, poNumber: po.poNumber, supplier: po.supplier };
+    let received = 0;
+    for (const rl of l.receiptLines) {
+      received += rl.qty;
+      rows.push({ ...base, qty: rl.qty, unitCost: rl.landedUnitCost.toNumber(), orderDate: rl.receipt.receivedOn.toISOString().slice(0, 10), receiptId: rl.receipt.id, status: "received" });
+    }
+    if (l.qty > received) rows.push({ ...base, qty: l.qty - received, unitCost: base.goodsCost, orderDate: po.orderDate.toISOString().slice(0, 10), status: "ordered" });
+  }
+  return rows;
 }
 
 adminCostingRouter.get("/", async (_req, res) => {
@@ -133,13 +140,13 @@ async function costLedger(variantId) {
     prisma.order.findMany({ where: { id: { in: ids("website") } }, select: { id: true, orderNo: true } }),
     prisma.marketplaceOrder.findMany({ where: { id: { in: ids("marketplace") } }, select: { id: true, platform: true, orderNo: true } }),
     prisma.document.findMany({ where: { id: { in: ids("b2b") } }, select: { id: true, docNo: true } }),
-    prisma.purchaseOrder.findMany({ where: { id: { in: ids("purchase") } }, select: { id: true, poNumber: true } }),
+    prisma.purchaseReceipt.findMany({ where: { id: { in: ids("purchase") } }, select: { id: true, purchaseOrder: { select: { poNumber: true } } } }),
   ]);
   const refs = {
     website: new Map(orders.map((o) => [o.id, o.orderNo])),
     marketplace: new Map(mOrders.map((o) => [o.id, `${o.platform} ${o.orderNo}`])),
     b2b: new Map(docs.map((d) => [d.id, d.docNo])),
-    purchase: new Map(pos.map((p) => [p.id, p.poNumber])),
+    purchase: new Map(pos.map((r) => [r.id, r.purchaseOrder.poNumber])),
   };
   return rows.map((r) => ({
     id: r.id,
