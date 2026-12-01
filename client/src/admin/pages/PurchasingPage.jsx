@@ -103,7 +103,7 @@ export function PurchasingPage() {
     <>
       <PageHeader
         title="Purchasing"
-        description="Purchase orders to suppliers. Receiving a PO adds its quantities to product stock."
+        description="Purchases from suppliers, for costing. Receiving one records its cost; website stock still comes from BigSeller."
         actions={
           <Button onClick={() => setEditing({})}>
             <Plus />
@@ -158,10 +158,10 @@ export function PurchasingPage() {
 
 const CONFIRM = {
   receive: {
-    title: "Receive stock?",
-    button: "Receive & add to stock",
+    title: "Mark as received?",
+    button: "Mark received",
     run: receivePurchaseOrder,
-    done: (po) => `${po.poNumber} received. Stock updated.`,
+    done: (po) => `${po.poNumber} received. Its cost now counts in Costing.`,
   },
   cancel: { title: "Cancel purchase order?", button: "Cancel PO", run: cancelPurchaseOrder, done: (po) => `${po.poNumber} cancelled.` },
   delete: { title: "Delete purchase order?", button: "Delete", run: deletePurchaseOrder, done: (po) => `${po.poNumber} deleted.` },
@@ -216,8 +216,8 @@ function ConfirmDialog({ type, po, onClose, onDone }) {
             ))}
             {linked.length === 0 && <li className="text-muted-foreground">No lines are linked to a product.</li>}
           </ul>
-          {unlinked > 0 && <p className="text-muted-foreground mt-2 text-xs">{unlinked} custom line(s) aren't linked to a product, so they don't change stock.</p>}
-          <p className="text-muted-foreground mt-2 text-xs">This can't be undone. Check the delivery against the PO first.</p>
+          {unlinked > 0 && <p className="text-muted-foreground mt-2 text-xs">{unlinked} custom line(s) aren't linked to a product, so they don't count towards a product's cost.</p>}
+          <p className="text-muted-foreground mt-2 text-xs">Website stock doesn't change: update BigSeller and sync from there. This can't be undone, so check the delivery first.</p>
         </>
       )}
       {error && <p className="text-destructive mt-3 rounded-md bg-red-50 px-3 py-2 text-sm">{error}</p>}
@@ -339,7 +339,7 @@ function PoForm({ po, suppliers, onClose, onSaved }) {
                 <div key={l.key} className="grid grid-cols-2 items-start gap-2 rounded-lg border p-3 sm:grid-cols-[minmax(0,1.2fr)_minmax(0,1.2fr)_5.5rem_6.5rem_auto] sm:border-0 sm:p-0">
                   <FormField label="Product" className="col-span-2 sm:col-span-1">
                     <Select value={l.variantId ?? ""} onChange={(e) => pickVariant(l.key, e.target.value)}>
-                      <option value="">Custom item (no stock update)</option>
+                      <option value="">Custom item (not linked to a product)</option>
                       {groups.map(([name, variants]) => (
                         <optgroup key={name} label={name}>
                           {variants.map((v) => (

@@ -1,5 +1,6 @@
 import { createHash, timingSafeEqual } from "node:crypto";
 import { prisma } from "../db.js";
+import { costWebsiteOrder } from "../costing.js";
 import { settlePaidOrder, STOCK_TX, toCents } from "../orders.js";
 import { pushOrder } from "../integrations/bigseller.js";
 import { notifyOrderPaid } from "../notify.js";
@@ -117,6 +118,7 @@ async function reconcilePayment(payment, callbackBody) {
     }, STOCK_TX);
     if (outcome === "paid" || outcome === "paid_after_expiry") {
       clearSoldCache();
+      void costWebsiteOrder(payment.orderId);
       void alertIfOrderOversold(payment.orderId, payment.order.orderNo);
       pushOrder(payment.order).catch((err) => console.error(`[bigseller] push ${payment.order.orderNo} failed:`, err));
       sendOrderConfirmedEmail(payment.orderId).catch((err) => console.error(`[mail] confirmation for ${payment.order.orderNo} failed:`, err));

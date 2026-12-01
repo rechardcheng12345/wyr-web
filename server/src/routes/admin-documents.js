@@ -3,6 +3,7 @@ import { Router } from "express";
 import { requireAdmin } from "../auth.js";
 import { prisma } from "../db.js";
 import { getSetting } from "../settings.js";
+import { costSale } from "../costing.js";
 import { logStockMovement } from "../stock.js";
 import { parseContact } from "./admin-clients.js";
 
@@ -366,6 +367,7 @@ adminDocumentsRouter.post(
           await logStockMovement(tx, { variantId: l.variantId, delta: -l.qty, reason: "delivery_order", documentId: doc.id, note: doc.docNo });
         }
       }
+      await costSale(tx, "b2b", doc.id, doc.docNo);
       return doc.id;
     });
     await respond(res, id);
@@ -390,6 +392,7 @@ adminDocumentsRouter.post(
           await logStockMovement(tx, { variantId: l.variantId, delta: l.qty, reason: "do_void", documentId: doc.id, note: `${doc.docNo} voided` });
         }
       }
+      if (doc.type === "delivery_order") await costSale(tx, "b2b", doc.id, `${doc.docNo} voided`);
       return doc.id;
     });
     await respond(res, id);

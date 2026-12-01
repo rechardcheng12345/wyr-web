@@ -99,6 +99,8 @@ model ProductVariant {
   documentLines DocumentLine[]
   stockMovements StockMovement[]
   marketplaceOrderItems MarketplaceOrderItem[]
+  itemCost      ItemCost?
+  costMovements CostMovement[]
 
   @@map("product_variants")
 }
@@ -550,6 +552,19 @@ model MarketplaceOrder {
   buyerName        String?                @map("buyer_name") @db.VarChar(150)
   total            Decimal?               @db.Decimal(10, 2)
   orderedAt        DateTime?              @map("ordered_at") @db.Timestamp(0)
+  // What the platform charged and paid out for this order (RM), as sent with the order; null = not
+  // sent yet. Charges are >= 0, except feeOther, which is signed (negative = credited to us).
+  feeCommission    Decimal?               @map("fee_commission") @db.Decimal(10, 2)
+  feeTransaction   Decimal?               @map("fee_transaction") @db.Decimal(10, 2)
+  feeService       Decimal?               @map("fee_service") @db.Decimal(10, 2)
+  feeAffiliate     Decimal?               @map("fee_affiliate") @db.Decimal(10, 2)
+  feeShipping      Decimal?               @map("fee_shipping") @db.Decimal(10, 2)
+  sellerVoucher    Decimal?               @map("seller_voucher") @db.Decimal(10, 2)
+  feeOther         Decimal?               @map("fee_other") @db.Decimal(10, 2)
+  payout           Decimal?               @db.Decimal(10, 2)
+  paidOutAt        DateTime?              @map("paid_out_at") @db.Timestamp(0)
+  // Where the fee figures came from: "sync" (sent with the order); null = none yet.
+  feesSource       String?                @map("fees_source") @db.VarChar(20)
   createdAt        DateTime               @default(now()) @map("created_at") @db.Timestamp(0)
   updatedAt        DateTime               @default(now()) @updatedAt @map("updated_at") @db.Timestamp(0)
   items            MarketplaceOrderItem[]
@@ -574,4 +589,41 @@ model MarketplaceOrderItem {
 
   @@index([orderId])
   @@map("marketplace_order_items")
+}
+
+// Costing ledger (src/costing.js). Kept apart from website stock (inventory), which BigSeller owns:
+// these quantities exist only to value stock and cost each sale with a moving average.
+model ItemCost {
+  variantId Int            @id @map("variant_id")
+  // Pieces on hand for costing. May go below zero when sales are recorded before the purchase.
+  qty       Int            @default(0)
+  // Moving average cost per piece in RM; null until the item has a cost (opening sheet or a purchase).
+  avgCost   Decimal?       @map("avg_cost") @db.Decimal(12, 4)
+  updatedAt DateTime       @default(now()) @updatedAt @map("updated_at") @db.Timestamp(0)
+  variant   ProductVariant @relation(fields: [variantId], references: [id], onDelete: Cascade)
+
+  @@map("item_costs")
+}
+
+model CostMovement {
+  id        Int            @id @default(autoincrement())
+  variantId Int            @map("variant_id")
+  // Pieces in (+) or out (-).
+  qty       Int
+  // RM per piece of this movement: the purchase cost coming in, the average going out. Null = the
+  // item had no cost yet, so the sale's cost is missing.
+  unitCost  Decimal?       @map("unit_cost") @db.Decimal(12, 4)
+  // opening | adjustment | purchase | website | marketplace | b2b
+  source    String         @db.VarChar(20)
+  // The purchase order, website order, marketplace order or delivery order behind it.
+  sourceId  Int?           @map("source_id")
+  qtyAfter  Int            @map("qty_after")
+  avgAfter  Decimal?       @map("avg_after") @db.Decimal(12, 4)
+  note      String?        @db.VarChar(255)
+  createdAt DateTime       @default(now()) @map("created_at") @db.Timestamp(0)
+  variant   ProductVariant @relation(fields: [variantId], references: [id], onDelete: Cascade)
+
+  @@index([variantId, id])
+  @@index([source, sourceId])
+  @@map("cost_movements")
 }

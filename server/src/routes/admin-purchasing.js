@@ -1,7 +1,7 @@
 import { Router } from "express";
 import { requireAdmin } from "../auth.js";
+import { costPurchase } from "../costing.js";
 import { prisma } from "../db.js";
-import { logStockMovement } from "../stock.js";
 
 export const adminPurchasingRouter = Router();
 adminPurchasingRouter.use(requireAdmin);
@@ -170,6 +170,8 @@ adminPurchasingRouter.put(
   }),
 );
 
+// Receiving adds the lines to the costing ledger at their unit cost (src/costing.js). It never changes
+// website stock: the owner updates BigSeller by hand, and website stock comes only from the BigSeller sync.
 adminPurchasingRouter.post(
   "/:id/receive",
   handle(async (req, res) => {
@@ -180,15 +182,7 @@ adminPurchasingRouter.post(
         data: { status: "received", receivedAt: new Date() },
       });
       if (count === 0) throw new InputError(`A ${po.status} PO can't be received`, 409);
-      const lines = await tx.purchaseOrderLine.findMany({ where: { purchaseOrderId: po.id, variantId: { not: null } } });
-      for (const l of lines) {
-        await tx.inventory.upsert({
-          where: { variantId: l.variantId },
-          create: { variantId: l.variantId, available: l.qty },
-          update: { available: { increment: l.qty } },
-        });
-        await logStockMovement(tx, { variantId: l.variantId, delta: l.qty, reason: "restock", note: `PO ${po.poNumber}` });
-      }
+      await costPurchase(tx, po.id);
       return po.id;
     });
     await respond(res, id);
@@ -209,7 +203,7 @@ adminPurchasingRouter.delete(
   "/:id",
   handle(async (req, res) => {
     const po = await loadPo(prisma, req.params.id);
-    if (po.status === "received") throw new InputError("A received PO can't be deleted: its stock is already counted", 409);
+    if (po.status === "received") throw new InputError("A received PO can't be deleted: its cost is already counted", 409);
     await prisma.purchaseOrder.delete({ where: { id: po.id } });
     res.json({ ok: true });
   }),

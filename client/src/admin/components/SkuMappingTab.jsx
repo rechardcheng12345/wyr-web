@@ -176,15 +176,16 @@ export function SkuMappingTab({ onChanged }) {
   return (
     <>
       <p className="text-muted-foreground mb-4 text-sm">
-        Each marketplace SKU has to point at one product variant, so an order on Shopee, Lazada or TikTok takes the right pieces off the shelf. A pack SKU (for example a pack of 3)
-        counts as that many pieces. A marketplace SKU that is the same as our own SKU needs no mapping.
+        Each marketplace SKU has to point at one product variant, so an order on Shopee, Lazada or TikTok counts towards the right product's sales and cost. A pack SKU (for
+        example a pack of 3) counts as that many pieces. A marketplace SKU that is the same as our own SKU needs no mapping. Marketplace orders never change website stock,
+        which comes from BigSeller.
       </p>
       {error && <p className="text-destructive mb-4 rounded-md bg-red-50 px-3 py-2 text-sm">{error}</p>}
 
       {data.unmatched.length > 0 && (
         <div className="mb-6 rounded-xl border border-red-200 bg-red-50 p-4" data-testid="unmatched">
           <p className="mb-2 text-sm font-semibold text-red-900">
-            {data.unmatched.length} unknown SKU{data.unmatched.length === 1 ? "" : "s"} in marketplace orders: no stock was taken for these
+            {data.unmatched.length} unknown SKU{data.unmatched.length === 1 ? "" : "s"} in marketplace orders: their sales aren't counted against any product yet
           </p>
           <ul className="space-y-1.5 text-sm">
             {data.unmatched.map((u) => (

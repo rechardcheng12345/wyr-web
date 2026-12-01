@@ -1,6 +1,7 @@
 import { Prisma } from "@prisma/client";
 import express, { Router } from "express";
 import { safeEqual } from "../auth.js";
+import { costSale } from "../costing.js";
 import { prisma } from "../db.js";
 import { createLimiter } from "../rate-limit.js";
 import { clearSoldCache } from "../sold.js";
@@ -8,8 +9,11 @@ import { logStockMovement } from "../stock.js";
 import { alertOversold, oversoldRows } from "../sync-health.js";
 
 // Machine-to-machine API for keeping the site in step with BigSeller:
-//   POST /api/sync/orders  marketplace orders (new or updated). Paid/shipped/completed orders take stock,
-//                          cancelled/returned/unpaid ones don't, so a status change puts stock back.
+//   POST /api/sync/orders  marketplace orders (new or updated), kept for sales and profit reporting.
+//                          They never change stock: BigSeller is the stock master, and website stock
+//                          comes only from POST /stock. Each order may also carry what the platform charged and paid out: a "fees"
+//                          object (FEE_FIELDS below), "payout" and "payoutAt", for profit reporting.
+//                          Leaving them out keeps what was saved before; "fees": null clears the fees.
 //   POST /api/sync/stock   a stock count: sets each SKU's on-hand qty to the number sent.
 // Both take ?dryRun=1 to see what would change without saving anything. Authenticated with the
 // SYNC_API_KEY env var, sent as "Authorization: Bearer <key>" or "X-API-Key: <key>".
@@ -40,8 +44,6 @@ const STATUSES = {
   returned: "returned",
   refunded: "returned",
 };
-// Orders in these statuses have their items taken out of stock.
-const TAKES_STOCK = new Set(["paid", "shipped", "completed"]);
 // Unique key race and write conflict/deadlock.
 const RETRY_CODES = new Set(["P2002", "P2034"]);
 
@@ -97,20 +99,64 @@ function money(raw, label) {
   return Math.round(n * 100) / 100;
 }
 
+/** Like money(), but may be negative: a payout after a return, or a credit among the fees. */
+function signedMoney(raw, label) {
+  if (raw == null || raw === "") return null;
+  const n = typeof raw === "string" ? Number(raw) : raw;
+  if (typeof n !== "number" || !Number.isFinite(n) || Math.abs(n) >= 1e8) throw new InputError(`${label} must be an amount in RM`);
+  return Math.round(n * 100) / 100;
+}
+
+// Request key in "fees" -> marketplace_orders column. All are charges in RM (>= 0), except "other",
+// which is signed: positive = charged to us, negative = credited to us.
+const FEE_FIELDS = {
+  commission: "feeCommission",
+  transaction: "feeTransaction",
+  service: "feeService",
+  affiliate: "feeAffiliate",
+  shipping: "feeShipping",
+  sellerVoucher: "sellerVoucher",
+  other: "feeOther",
+};
+const FEE_COLUMNS = Object.values(FEE_FIELDS);
+
+/** The money side of an order. Only keys present in the request are returned, so absent ones keep their saved value. */
+function parseFinance(raw) {
+  const finance = {};
+  if ("fees" in raw) {
+    const fees = raw.fees;
+    if (fees === null) {
+      for (const column of FEE_COLUMNS) finance[column] = null;
+      finance.feesSource = null;
+    } else {
+      if (typeof fees !== "object" || Array.isArray(fees)) throw new InputError('fees must be an object, e.g. { "commission": 5.40 }, or null');
+      const unknown = Object.keys(fees).filter((key) => !Object.hasOwn(FEE_FIELDS, key));
+      if (unknown.length) throw new InputError(`Unknown fees key: ${unknown.join(", ")}. Use ${Object.keys(FEE_FIELDS).join(", ")}`);
+      for (const [key, column] of Object.entries(FEE_FIELDS)) {
+        finance[column] = (key === "other" ? signedMoney : money)(fees[key], `fees.${key}`);
+      }
+      finance.feesSource = "sync";
+    }
+  }
+  if ("payout" in raw) finance.payout = signedMoney(raw.payout, "payout");
+  if ("payoutAt" in raw) finance.paidOutAt = timestamp(raw.payoutAt, "payoutAt");
+  return finance;
+}
+
 function qty(raw, label, min) {
   if (!Number.isInteger(raw) || raw < min || raw > MAX_QTY) throw new InputError(`${label} must be a whole number from ${min}`);
   return raw;
 }
 
-function timestamp(raw) {
+function timestamp(raw, label = "orderedAt") {
   if (raw == null || raw === "") return null;
   // Numbers are Unix time, in seconds or milliseconds. Strings should carry a time zone, e.g. +08:00.
   const ms = typeof raw === "number" ? (raw < 1e12 ? raw * 1000 : raw) : typeof raw === "string" ? Date.parse(raw) : NaN;
-  if (!Number.isFinite(ms)) throw new InputError("orderedAt must be a date, e.g. 2026-10-27T14:30:00+08:00");
+  if (!Number.isFinite(ms)) throw new InputError(`${label} must be a date, e.g. 2026-10-27T14:30:00+08:00`);
   return new Date(Math.round(ms / 1000) * 1000);
 }
 
-function parseOrder(raw) {
+export function parseOrder(raw) {
   if (!raw || typeof raw !== "object") throw new InputError("Each order must be an object");
   const platform = PLATFORMS[String(raw.platform ?? "").trim().toLowerCase()];
   if (!platform) throw new InputError("platform must be shopee, lazada or tiktok");
@@ -126,6 +172,7 @@ function parseOrder(raw) {
     buyerName: text(raw.buyerName, 150, "buyerName"),
     total: money(raw.total, "total"),
     orderedAt: timestamp(raw.orderedAt),
+    finance: parseFinance(raw),
     items: raw.items.map((item, i) => {
       const label = `items[${i}]`;
       if (!item || typeof item !== "object") throw new InputError(`${label} must be an object`);
@@ -167,8 +214,18 @@ async function skuResolver(entries) {
 const num = (d) => (d == null ? null : Number(d));
 const itemKey = (i) => `${i.sku}|${i.name ?? ""}|${i.qty}|${i.unitPrice ?? ""}|${i.variantId ?? ""}|${i.packQty}`;
 
+/** Every finance field this push sends already holds the same value. */
+function sameFinance(existing, finance) {
+  return Object.entries(finance).every(([key, value]) => {
+    if (key === "paidOutAt") return (existing.paidOutAt?.getTime() ?? null) === (value?.getTime() ?? null);
+    if (key === "feesSource") return existing.feesSource === value;
+    return num(existing[key]) === value;
+  });
+}
+
 function sameOrder(existing, order) {
   return (
+    sameFinance(existing, order.finance) &&
     existing.status === order.status &&
     existing.bigsellerOrderId === order.bigsellerOrderId &&
     existing.buyerName === order.buyerName &&
@@ -180,30 +237,14 @@ function sameOrder(existing, order) {
 
 async function syncOrder(order, apply) {
   return prisma.$transaction(async (tx) => {
-    // Lock the order so two pushes of the same order can't both take its stock. This must be the
-    // transaction's first read: InnoDB takes its snapshot at the first plain read, and a snapshot from
-    // before the lock wait would miss the stock the other push just took.
+    // Lock the order so two pushes of the same order can't interleave their item rewrites. This must
+    // be the transaction's first read: InnoDB takes its snapshot at the first plain read, and a
+    // snapshot from before the lock wait would miss what the other push just wrote.
     const [found] = await tx.$queryRaw`SELECT id FROM marketplace_orders WHERE platform = ${order.platform} AND order_no = ${order.orderNo} FOR UPDATE`;
     const existing = found ? await tx.marketplaceOrder.findUnique({ where: { id: found.id }, include: { items: true } }) : null;
 
-    // Pieces this order should have taken per variant, against what its earlier syncs took.
-    const wanted = new Map();
-    if (TAKES_STOCK.has(order.status)) {
-      for (const i of order.items) if (i.variantId) wanted.set(i.variantId, (wanted.get(i.variantId) ?? 0) + i.qty * i.packQty);
-    }
-    const taken = new Map();
-    if (existing) {
-      const ledger = await tx.stockMovement.groupBy({ by: ["variantId"], where: { marketplaceOrderId: existing.id }, _sum: { delta: true } });
-      for (const row of ledger) taken.set(row.variantId, -(row._sum.delta ?? 0));
-    }
-    const changes = [];
-    for (const variantId of new Set([...wanted.keys(), ...taken.keys()])) {
-      const delta = (taken.get(variantId) ?? 0) - (wanted.get(variantId) ?? 0);
-      if (delta) changes.push({ variantId, delta });
-    }
-
-    const result = !existing ? "created" : changes.length || !sameOrder(existing, order) ? "updated" : "unchanged";
-    if (!apply || result === "unchanged") return { result, changes };
+    const result = !existing ? "created" : sameOrder(existing, order) ? "unchanged" : "updated";
+    if (!apply || result === "unchanged") return { result };
 
     const data = {
       bigsellerOrderId: order.bigsellerOrderId,
@@ -211,6 +252,7 @@ async function syncOrder(order, apply) {
       buyerName: order.buyerName,
       total: order.total,
       orderedAt: order.orderedAt,
+      ...order.finance,
     };
     const items = order.items.map(({ sku, name, qty, unitPrice, variantId, packQty }) => ({ sku, name, qty, unitPrice, variantId, packQty }));
     let id = existing?.id;
@@ -220,25 +262,10 @@ async function syncOrder(order, apply) {
     } else {
       id = (await tx.marketplaceOrder.create({ data: { platform: order.platform, orderNo: order.orderNo, ...data, items: { create: items } } })).id;
     }
-    // Fixed lock order by variant id, as in orders.js.
-    for (const { variantId, delta } of changes.sort((a, b) => a.variantId - b.variantId)) {
-      await tx.inventory.upsert({
-        where: { variantId },
-        create: { variantId, available: delta },
-        update: { available: { increment: delta } },
-      });
-      await tx.stockMovement.create({
-        data: { variantId, delta, reason: "marketplace", marketplaceOrderId: id, note: `${order.platform} ${order.orderNo} ${order.status}`.slice(0, 255) },
-      });
-    }
-    return { result, changes };
+    // Cost only, never stock: takes the sold pieces out of the costing ledger, or puts them back.
+    await costSale(tx, "marketplace", id, `${order.platform} ${order.orderNo} ${order.status}`);
+    return { result };
   });
-}
-
-async function variantSkus(ids) {
-  if (!ids.length) return new Map();
-  const rows = await prisma.productVariant.findMany({ where: { id: { in: ids } }, select: { id: true, sku: true } });
-  return new Map(rows.map((r) => [r.id, r.sku]));
 }
 
 const TO_SHIP = ["paid", "sent_to_bigseller"];
@@ -302,24 +329,13 @@ syncRouter.post("/orders", async (req, res, next) => {
       results.push({ index: p.index, platform: order.platform, orderNo: order.orderNo, status: order.status, ...synced, unmatched });
     }
 
-    const touched = [...new Set(results.flatMap((r) => (r.changes ?? []).map((c) => c.variantId)))];
-    const skuOf = await variantSkus(touched);
     const count = (result) => results.filter((r) => r.result === result).length;
-    let oversold = [];
-    if (apply) {
-      clearSoldCache();
-      oversold = await oversoldRows(touched);
-      if (oversold.length) void alertOversold(oversold, `After syncing ${results.length} marketplace order${results.length === 1 ? "" : "s"}.`);
-    }
+    if (apply) clearSoldCache();
     res.json({
       dryRun: !apply,
-      oversold,
       summary: { created: count("created"), updated: count("updated"), unchanged: count("unchanged"), failed: count("error") },
       unmatchedSkus: [...new Set(results.flatMap((r) => r.unmatched ?? []))],
-      orders: results.map(({ changes, ...r }) => ({
-        ...r,
-        ...(changes ? { stock: changes.map((c) => ({ sku: skuOf.get(c.variantId) ?? `variant ${c.variantId}`, delta: c.delta })) } : {}),
-      })),
+      orders: results,
     });
   } catch (err) {
     next(err);
