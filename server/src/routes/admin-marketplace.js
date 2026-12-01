@@ -66,7 +66,7 @@ adminMarketplaceRouter.get("/orders", async (req, res, next) => {
       if (m.revenue > 0) summary.sold++;
       summary.revenue += m.revenue;
       summary.fees += m.fees.total;
-      if (m.fees.source === "estimate") summary.feesEstimated += m.fees.total;
+      if (m.fees.source === "estimate" || m.fees.provisional) summary.feesEstimated += m.fees.total;
       if (m.fees.ratesMissing) summary.ratesMissing++;
       if (m.cost == null) summary.notCosted += m.revenue > 0 ? 1 : 0;
       else summary.cost += m.cost;

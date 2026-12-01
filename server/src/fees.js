@@ -51,15 +51,19 @@ export function itemsValue(order) {
 const zeroParts = () => Object.fromEntries(FEE_PARTS.map((k) => [k, 0]));
 
 /**
- * { source: "sync" | "report" | "estimate" | "none", parts, total, ratesMissing }.
+ * { source: "sync" | "report" | "estimate" | "none", final, provisional, parts, total, ratesMissing }.
+ * final: report fees always; pushed fees as the push said (true / false / null = not said).
+ * provisional: pushed fees the push itself called estimates (feesFinal false), e.g. Shopee escrow before
+ * completion; reports and the P&L count them with the estimates.
  * Unsold orders (unpaid, cancelled, returned) only carry real fees, if any were sent.
  */
 export function orderFees(order, overrides) {
   if (order.feesSource) {
     const parts = Object.fromEntries(FEE_PARTS.map((k) => [k, num(order[COLUMNS[k]]) ?? 0]));
-    return { source: order.feesSource, parts, total: round2(Object.values(parts).reduce((s, v) => s + v, 0)), ratesMissing: false };
+    const final = order.feesSource === "report" ? true : (order.feesFinal ?? null);
+    return { source: order.feesSource, final, provisional: final === false, parts, total: round2(Object.values(parts).reduce((s, v) => s + v, 0)), ratesMissing: false };
   }
-  if (!MARKETPLACE_SOLD_STATUSES.includes(order.status)) return { source: "none", parts: zeroParts(), total: 0, ratesMissing: false };
+  if (!MARKETPLACE_SOLD_STATUSES.includes(order.status)) return { source: "none", final: null, provisional: false, parts: zeroParts(), total: 0, ratesMissing: false };
 
   const rates = defaultRates(order.platform);
   const parts = zeroParts();
@@ -77,7 +81,7 @@ export function orderFees(order, overrides) {
   parts.other = rates.perOrder;
   for (const k of FEE_PARTS) parts[k] = round2(parts[k]);
   const ratesMissing = !usedOverride && rates.commission === 0 && rates.transaction === 0 && rates.service === 0 && rates.perOrder === 0;
-  return { source: "estimate", parts, total: round2(Object.values(parts).reduce((s, v) => s + v, 0)), ratesMissing };
+  return { source: "estimate", final: false, provisional: false, parts, total: round2(Object.values(parts).reduce((s, v) => s + v, 0)), ratesMissing };
 }
 
 /** What the costing ledger says each marketplace order cost: Map orderId -> { value, missing }. */

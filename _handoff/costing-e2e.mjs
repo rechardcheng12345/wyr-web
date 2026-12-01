@@ -27,7 +27,7 @@ for (const t of [
   "cost_movements", "item_costs", "stock_movements", "marketplace_order_items", "marketplace_orders", "platform_skus",
   "document_lines", "documents", "clients", "order_items", "payments", "orders",
   "purchase_receipt_costs", "purchase_receipt_lines", "purchase_receipts", "purchase_order_lines", "purchase_orders", "variant_fee_rates",
-  "fee_report_presets", "fee_report_imports", "expenses",
+  "fee_report_presets", "fee_report_imports", "expenses", "sync_runs",
   "inventory", "product_variants", "products", "stores", "settings",
 ]) {
   await prisma.$executeRawUnsafe(`DELETE FROM \`${t}\``);
@@ -531,6 +531,75 @@ r = await api("/api/admin/sales?from=2030-01-01&to=2030-01-31");
 check(r.data.revenue === 648 && r.data.orders === 3 && r.data.channels.find((c) => c.channel === "b2b").revenue === 500, "Sales Performance across channels", JSON.stringify(r.data.channels));
 const day10 = r.data.revenueByDay.find((d) => d.date === "2030-01-10");
 check(day10?.website === 98 && r.data.revenueByDay.length === 31 && r.data.topProducts[0].product.startsWith("NTAG215"), "daily revenue per channel and top products");
+
+// --- Sync API for the order bot: feesFinal, GET /status, GET /orders ----------------------------------
+const key = { authorization: `Bearer ${process.env.SYNC_API_KEY}` };
+const syncGet = (path) => api(`/api/sync${path}`, { headers: key });
+const bot = { platform: "shopee", orderNo: "BOT-1", status: "shipped", orderedAt: new Date().toISOString(), items: [{ sku: "A-1", qty: 1, unitPrice: 20 }] };
+
+r = await sync([{ ...bot, fees: { commission: 2, transaction: 0.5 }, payout: 17.5, feesFinal: false }]);
+let saved = await prisma.marketplaceOrder.findFirst({ where: { orderNo: "BOT-1" } });
+check(r.data.summary.created === 1 && saved.feesFinal === false, "feesFinal false saved with the escrow estimate");
+o = await orderIn("BOT-1");
+check(o.fees.source === "sync" && o.fees.final === false && o.fees.provisional, "order page: pushed, not final");
+r = await sync([{ ...bot, status: "completed", fees: { commission: 2.1, transaction: 0.5 }, payout: 17.4, feesStatus: "final" }]);
+saved = await prisma.marketplaceOrder.findFirst({ where: { orderNo: "BOT-1" } });
+check(r.data.summary.updated === 1 && saved.feesFinal === true && Number(saved.feeCommission) === 2.1, 'feesStatus "final" after completion');
+r = await sync([{ ...bot, status: "completed", fees: { commission: 2.1, transaction: 0.5 }, payout: 17.4, feesFinal: true }]);
+check(r.data.summary.unchanged === 1, "same final fees again: unchanged");
+r = await sync([{ ...bot, status: "completed", payout: 17.4 }]);
+check(r.data.summary.unchanged === 1 && (await prisma.marketplaceOrder.findFirst({ where: { orderNo: "BOT-1" } })).feesFinal === true, "feesFinal left out keeps the saved value");
+r = await sync([
+  { ...bot, orderNo: "BOT-X", feesFinal: "yes" },
+  { ...bot, orderNo: "BOT-Y", feesFinal: true, feesStatus: "estimated" },
+  { ...bot, orderNo: "BOT-Z", feesStatus: "maybe" },
+]);
+check(r.data.summary.failed === 3 && /feesFinal must be/.test(r.data.orders[0].error) && /disagree/.test(r.data.orders[1].error), "bad feesFinal / feesStatus refused per order");
+r = await sync([{ ...bot, orderNo: "BOT-2", fees: { commission: 1 }, feesFinal: false }]);
+r = await sync([{ ...bot, orderNo: "BOT-2", fees: null }]);
+check((await prisma.marketplaceOrder.findFirst({ where: { orderNo: "BOT-2" } })).feesFinal === null, "fees: null clears feesFinal too");
+check((await prisma.marketplaceOrder.findFirst({ where: { orderNo: "RPT-1" } })).feesFinal === true, "income report fees are final");
+r = await sync([{ platform: "shopee", orderNo: "RPT-1", status: "completed", items: [{ sku: "A-1", qty: 2, unitPrice: 15 }], fees: { commission: 50 }, feesFinal: false }]);
+check(Number((await prisma.marketplaceOrder.findFirst({ where: { orderNo: "RPT-1" } })).feeCommission) === 3, "a push still never overrides report fees, even marked final or not");
+
+// GET /status
+check((await api("/api/sync/status")).status === 401, "status needs the sync key");
+r = await sync([
+  { ...bot, orderNo: "BOT-3" },
+  { ...bot, status: "completed", fees: { commission: 2.1, transaction: 0.5 }, payout: 17.4, feesFinal: true },
+  { ...bot, orderNo: "BOT-2", status: "completed" },
+  { platform: "zalora", orderNo: "Z-1", status: "paid", items: [{ sku: "A-1", qty: 1 }] },
+]);
+await sync([{ platform: "lazada", orderNo: "LZ-BOT-1", status: "completed", orderedAt: new Date().toISOString(), items: [{ sku: "BOT-UNKNOWN", qty: 3, unitPrice: 5 }] }]);
+await api("/api/sync/orders?dryRun=1", { method: "POST", body: { orders: [{ ...bot, orderNo: "DRY-1" }] }, headers: key });
+r = await syncGet("/status");
+const sp = r.data.platforms?.find((p) => p.platform === "shopee");
+const lp = r.data.platforms?.find((p) => p.platform === "lazada");
+check(r.status === 200 && sp?.lastRun?.created === 1 && sp.lastRun.updated === 1 && sp.lastRun.unchanged === 1 && sp.lastRun.failed === 0, "last Shopee run: 1 created, 1 updated, 1 unchanged (dry runs not recorded)", JSON.stringify(sp?.lastRun));
+check(r.data.unknownPlatform?.failed === 1, "orders with an unreadable platform counted separately");
+check(sp.ordersSaved === (await prisma.marketplaceOrder.count({ where: { platform: "shopee" } })) && sp.byStatus.completed >= 1 && sp.lastSyncAt, "orders saved per platform, by status");
+const notFinalShopee = await prisma.marketplaceOrder.count({ where: { platform: "shopee", status: { in: ["paid", "shipped", "completed"] }, OR: [{ feesSource: null }, { feesSource: "sync", feesFinal: { not: true } }] } });
+check(sp.soldWithoutFinalFees === notFinalShopee, "sold orders without final fees", `${sp.soldWithoutFinalFees}`);
+const unk = lp?.unmatchedSkus.find((u) => u.sku === "BOT-UNKNOWN");
+check(unk?.orders === 1 && unk.qty === 3 && !sp.unmatchedSkus.some((u) => u.sku === "CLONE-SVC" || u.sku === "REVIEW-PKG"), "unmatched SKUs per platform with order counts; no-stock SKUs aren't unmatched", JSON.stringify(lp?.unmatchedSkus));
+
+// GET /orders
+r = await syncGet("/orders?platform=shopee&limit=5");
+const total = await prisma.marketplaceOrder.count({ where: { platform: "shopee" } });
+let seen = [...r.data.orders];
+let cursor = r.data.next;
+while (cursor) {
+  const pg = await syncGet(`/orders?platform=shopee&limit=5&after=${cursor}`);
+  seen.push(...pg.data.orders);
+  cursor = pg.data.next;
+}
+check(seen.length === total && new Set(seen.map((x) => x.orderNo)).size === total, "orders list pages through every saved Shopee order once", `${seen.length}/${total}`);
+r = await syncGet("/orders?orderNo=BOT-1,LZ-BOT-1");
+const b1 = r.data.orders.find((x) => x.orderNo === "BOT-1");
+check(r.data.orders.length === 2 && b1.feesSource === "sync" && b1.feesFinal === true && b1.payout === 17.4 && r.data.orders.find((x) => x.orderNo === "LZ-BOT-1").unmatchedSkus[0] === "BOT-UNKNOWN", "lookup by order number with fees status and payout");
+check((await syncGet(`/orders?since=${Math.floor(Date.now() / 1000) + 3600}`)).data.orders.length === 0, "since filters by last change");
+check((await syncGet("/orders?status=returned")).data.orders.every((x) => x.status === "returned"), "status filter");
+check((await syncGet("/orders?status=lost")).status === 400 && (await syncGet("/orders?after=abc")).status === 400, "bad status or cursor refused");
 
 server.close();
 await prisma.$disconnect();

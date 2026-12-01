@@ -110,7 +110,8 @@ export async function collectSales(start, end, { fromDay, toDay } = {}) {
       revenue: m.revenue,
       shipping: 0,
       fees: m.fees.total,
-      feesEstimated: m.fees.source === "estimate",
+      // Rate estimates, and pushed fees the push called estimates (not final yet).
+      feesEstimated: m.fees.source === "estimate" || m.fees.provisional,
       cost: m.cost,
       costMissing: m.costNote === "no cost" || m.costNote === "unknown SKU",
       unknownSku: m.unmatched.length > 0,
