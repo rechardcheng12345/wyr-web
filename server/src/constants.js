@@ -78,7 +78,7 @@ export const GATEWAY_FEE_PCT = 0;
 export const GATEWAY_FEE_PER_ORDER = 0;
 
 export const MARKETPLACE_FEE_DEFAULTS = {
-  shopee: { commission: 0, transaction: 0, service: 0, perOrder: 0 },
-  lazada: { commission: 0, transaction: 0, service: 0, perOrder: 0 },
-  tiktok: { commission: 0, transaction: 0, service: 0, perOrder: 0 },
+  shopee: { commission: 0, transaction: 0, service: 0, promotion: 0, perOrder: 0 },
+  lazada: { commission: 0, transaction: 0, service: 0, promotion: 0, perOrder: 0 },
+  tiktok: { commission: 0, transaction: 0, service: 0, promotion: 0, perOrder: 0 },
 };

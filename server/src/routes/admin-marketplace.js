@@ -4,7 +4,8 @@ import { requireAdmin } from "../auth.js";
 import { costingStartedAt } from "../costing.js";
 import { prisma } from "../db.js";
 import { CATEGORIES, ReportError, applyReport, inspect, parseConfig, planReport, previewOrders, readTables } from "../fee-reports.js";
-import { FEE_PARTS, PLATFORMS, commissionOverrides, defaultRates, marketplaceCosts, orderMoney } from "../fees.js";
+import { forFees, loadRateBook, orderDay, todayMY } from "../fee-rates.js";
+import { FEE_PARTS, PLATFORMS, commissionOverrides, marketplaceCosts, orderMoney } from "../fees.js";
 
 // Marketplace Orders page: synced Shopee/Lazada/TikTok orders with their sales, cost, fees and profit
 // (src/fees.js), filtered, searched and paged; totals cover every order the filters match. Also the fee
@@ -43,18 +44,19 @@ adminMarketplaceRouter.get("/orders", async (req, res, next) => {
   try {
     const pageSize = PAGE_SIZES.includes(Number(req.query.pageSize)) ? Number(req.query.pageSize) : 50;
     const page = Math.max(1, Math.floor(Number(req.query.page) || 1));
-    const [orders, overrides, startedAt] = await Promise.all([
+    const [orders, overrides, startedAt, book] = await Promise.all([
       prisma.marketplaceOrder.findMany({
         where: filters(req.query),
         include: { items: { orderBy: { id: "asc" }, include: { variant: { select: { sku: true, variationName: true, product: { select: { name: true } } } } } } },
       }),
       commissionOverrides(),
       costingStartedAt(),
+      loadRateBook(),
     ]);
     const placed = (o) => (o.orderedAt ?? o.createdAt).getTime();
     orders.sort((a, b) => placed(b) - placed(a) || b.id - a.id);
     const costs = await marketplaceCosts(orders.map((o) => o.id));
-    const ctx = { costs, overrides, startedAt };
+    const ctx = { costs, overrides, startedAt, ratesFor: (o) => forFees(book.on(o.platform, orderDay(o))) };
 
     const summary = { orders: orders.length, sold: 0, revenue: 0, cost: 0, fees: 0, feesEstimated: 0, profit: 0, notCosted: 0, missingCost: 0, unmatched: 0, ratesMissing: 0 };
     const money = new Map();
@@ -118,9 +120,10 @@ adminMarketplaceRouter.get("/orders", async (req, res, next) => {
 /** The default rates the estimates use, for the page to show next to the fee rates sheet. */
 adminMarketplaceRouter.get("/fee-rates", async (_req, res, next) => {
   try {
-    const count = await prisma.variantFeeRate.groupBy({ by: ["platform"], _count: { _all: true } });
+    const [count, book] = await Promise.all([prisma.variantFeeRate.groupBy({ by: ["platform"], _count: { _all: true } }), loadRateBook()]);
     res.json({
-      defaults: Object.fromEntries(PLATFORMS.map((p) => [p, defaultRates(p)])),
+      // The rates in effect today (the dated versions, else Settings), in fees.js's shape.
+      defaults: Object.fromEntries(PLATFORMS.map((p) => [p, forFees(book.on(p, todayMY()))])),
       ownRates: Object.fromEntries(PLATFORMS.map((p) => [p, count.find((c) => c.platform === p)?._count._all ?? 0])),
       parts: FEE_PARTS,
     });

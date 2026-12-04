@@ -7,16 +7,19 @@ import { MARKETPLACE_SOLD_STATUSES } from "./sold.js";
 // - Real fees: what the order push (or, later, the income report upload) saved on the order
 //   (fees_source set). They count even on a cancelled or returned order, since platforms may still charge.
 // - Estimated fees, until then: each item's selling price × its commission rate (the product's own rate
-//   from the fee rates sheet, else the platform default in Settings), plus transaction and service
-//   percentages of the item total and a fixed fee per order, all from Settings.
+//   from the fee rates sheet, else the platform rate), plus transaction, service and promotion
+//   percentages of the item total and a fixed fee per order. The platform rates are the ones in effect on
+//   the order's date (src/fee-rates.js), else Settings. Charges pushed on their own ("charges": a
+//   shop-funded voucher, a promotion charge) are added to the estimate.
 // - Cost: what the costing ledger took out for the order (src/costing.js), net of anything put back.
 
 export const PLATFORMS = ["shopee", "lazada", "tiktok"];
-export const FEE_PARTS = ["commission", "transaction", "service", "affiliate", "shipping", "sellerVoucher", "other"];
+export const FEE_PARTS = ["commission", "transaction", "service", "promotion", "affiliate", "shipping", "sellerVoucher", "other"];
 const COLUMNS = {
   commission: "feeCommission",
   transaction: "feeTransaction",
   service: "feeService",
+  promotion: "feePromotion",
   affiliate: "feeAffiliate",
   shipping: "feeShipping",
   sellerVoucher: "sellerVoucher",
@@ -31,6 +34,7 @@ export function defaultRates(platform) {
     commission: getSetting(`fee_${platform}_commission_pct`),
     transaction: getSetting(`fee_${platform}_transaction_pct`),
     service: getSetting(`fee_${platform}_service_pct`),
+    promotion: getSetting(`fee_${platform}_promotion_pct`),
     perOrder: getSetting(`fee_${platform}_per_order`),
   };
 }
@@ -56,8 +60,10 @@ const zeroParts = () => Object.fromEntries(FEE_PARTS.map((k) => [k, 0]));
  * provisional: pushed fees the push itself called estimates (feesFinal false), e.g. Shopee escrow before
  * completion; reports and the P&L count them with the estimates.
  * Unsold orders (unpaid, cancelled, returned) only carry real fees, if any were sent.
+ * ratesFor(order) -> { commission, transaction, service, promotion, perOrder, effectiveFrom? }: the
+ * platform rates for the order's date (src/fee-rates.js); without it, Settings.
  */
-export function orderFees(order, overrides) {
+export function orderFees(order, overrides, ratesFor = null) {
   if (order.feesSource) {
     const parts = Object.fromEntries(FEE_PARTS.map((k) => [k, num(order[COLUMNS[k]]) ?? 0]));
     const final = order.feesSource === "report" ? true : (order.feesFinal ?? null);
@@ -65,7 +71,7 @@ export function orderFees(order, overrides) {
   }
   if (!MARKETPLACE_SOLD_STATUSES.includes(order.status)) return { source: "none", final: null, provisional: false, parts: zeroParts(), total: 0, ratesMissing: false };
 
-  const rates = defaultRates(order.platform);
+  const rates = ratesFor ? ratesFor(order) : defaultRates(order.platform);
   const parts = zeroParts();
   let usedOverride = false;
   for (const i of order.items) {
@@ -78,10 +84,24 @@ export function orderFees(order, overrides) {
   if (!order.items.some((i) => i.unitPrice != null)) parts.commission = base * (rates.commission / 100);
   parts.transaction = base * (rates.transaction / 100);
   parts.service = base * (rates.service / 100);
+  parts.promotion = base * ((rates.promotion ?? 0) / 100);
   parts.other = rates.perOrder;
+  // Charges pushed on their own while the fees are estimated: known amounts, added as they are.
+  const charges = { sellerVoucher: num(order.sellerVoucher) ?? 0, promotion: num(order.feePromotion) ?? 0 };
+  parts.sellerVoucher += charges.sellerVoucher;
+  parts.promotion += charges.promotion;
   for (const k of FEE_PARTS) parts[k] = round2(parts[k]);
-  const ratesMissing = !usedOverride && rates.commission === 0 && rates.transaction === 0 && rates.service === 0 && rates.perOrder === 0;
-  return { source: "estimate", final: false, provisional: false, parts, total: round2(Object.values(parts).reduce((s, v) => s + v, 0)), ratesMissing };
+  const ratesMissing = !usedOverride && rates.commission === 0 && rates.transaction === 0 && rates.service === 0 && !rates.promotion && rates.perOrder === 0;
+  return {
+    source: "estimate",
+    final: false,
+    provisional: false,
+    parts,
+    total: round2(Object.values(parts).reduce((s, v) => s + v, 0)),
+    ratesMissing,
+    ratesFrom: rates.effectiveFrom ?? null,
+    charges: charges.sellerVoucher || charges.promotion ? charges : null,
+  };
 }
 
 /** What the costing ledger says each marketplace order cost: Map orderId -> { value, missing }. */
@@ -100,14 +120,14 @@ export async function marketplaceCosts(orderIds, db = prisma) {
 }
 
 /**
- * Revenue, cost, fees and profit of one marketplace order. ctx: { costs, overrides, startedAt }.
+ * Revenue, cost, fees and profit of one marketplace order. ctx: { costs, overrides, startedAt, ratesFor }.
  * Returned or cancelled orders show zero sales and cost (both reversed); only real fees remain.
  */
-export function orderMoney(order, { costs, overrides, startedAt }) {
+export function orderMoney(order, { costs, overrides, startedAt, ratesFor = null }) {
   const sold = MARKETPLACE_SOLD_STATUSES.includes(order.status);
   const reversed = order.status === "cancelled" || order.status === "returned";
   const revenue = sold ? itemsValue(order) : 0;
-  const fees = orderFees(order, overrides);
+  const fees = orderFees(order, overrides, ratesFor);
   const unmatched = order.items.filter((i) => i.variantId == null && !i.noStock).map((i) => i.sku);
   const placed = order.orderedAt ?? order.createdAt;
   const costed = Boolean(startedAt) && placed >= startedAt;

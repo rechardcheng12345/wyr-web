@@ -30,6 +30,7 @@ const FEE_LABELS = {
   commission: "Commission",
   transaction: "Transaction fee",
   service: "Service programmes",
+  promotion: "Promotion / campaign charges",
   affiliate: "Affiliate commission",
   shipping: "Shipping paid by you",
   sellerVoucher: "Your voucher",
