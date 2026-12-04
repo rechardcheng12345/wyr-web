@@ -48,8 +48,18 @@ const fromRow = (v) => ({
 
 const describe = (v) => ({ id: v.id, platform: v.platform, effectiveFrom: iso(v.effectiveFrom), ...fromRow(v), source: v.source, note: v.note, createdAt: v.createdAt });
 
-/** The rates fees.js uses: { commission, transaction, service, promotion, perOrder } (percent / RM). */
-export const forFees = (r) => ({ commission: r.commissionPct, transaction: r.transactionPct, service: r.servicePct, promotion: r.promotionPct, perOrder: r.perOrder });
+/**
+ * The rates fees.js uses: { commission, transaction, service, promotion, perOrder } (percent / RM), plus
+ * effectiveFrom, the day the version took effect (null for Settings values), which becomes fees.ratesFrom.
+ */
+export const forFees = (r) => ({
+  commission: r.commissionPct,
+  transaction: r.transactionPct,
+  service: r.servicePct,
+  promotion: r.promotionPct,
+  perOrder: r.perOrder,
+  effectiveFrom: r.effectiveFrom ?? null,
+});
 
 /**
  * All versions, with on(platform, day) -> { ...rates, effectiveFrom, source } in effect that day: the
