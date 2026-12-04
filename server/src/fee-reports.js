@@ -301,7 +301,7 @@ export async function planReport(tables, platform, config) {
   for (let i = 0; i < keys.length; i += 1000) {
     const rows = await prisma.marketplaceOrder.findMany({
       where: { platform, orderNo: { in: keys.slice(i, i + 1000) } },
-      select: { id: true, orderNo: true, status: true, feesSource: true, feeCommission: true, feeTransaction: true, feeService: true, feeAffiliate: true, feeShipping: true, sellerVoucher: true, feeOther: true },
+      select: { id: true, orderNo: true, status: true, feesSource: true, feeCommission: true, feeTransaction: true, feeService: true, feePromotion: true, feeAffiliate: true, feeShipping: true, sellerVoucher: true, feeOther: true },
     });
     for (const r of rows) found.set(r.orderNo.toLowerCase(), r);
   }
@@ -311,7 +311,7 @@ export async function planReport(tables, platform, config) {
     const total = round2(Object.values(e.parts).reduce((s, v) => s + v, 0));
     const match = found.get(e.orderNo.toLowerCase());
     const before = match?.feesSource
-      ? round2([match.feeCommission, match.feeTransaction, match.feeService, match.feeAffiliate, match.feeShipping, match.sellerVoucher, match.feeOther].reduce((s, v) => s + Number(v ?? 0), 0))
+      ? round2([match.feeCommission, match.feeTransaction, match.feeService, match.feePromotion, match.feeAffiliate, match.feeShipping, match.sellerVoucher, match.feeOther].reduce((s, v) => s + Number(v ?? 0), 0))
       : null;
     return {
       orderNo: match?.orderNo ?? e.orderNo,
@@ -351,6 +351,7 @@ export async function applyReport(platform, fileName, config, plan) {
             feeService: o.parts.service,
             feeAffiliate: o.parts.affiliate,
             feeShipping: o.parts.shipping,
+            feePromotion: o.parts.promotion,
             sellerVoucher: o.parts.sellerVoucher,
             feeOther: o.parts.other,
             feesSource: "report",

@@ -30,6 +30,7 @@ const FEE_LABELS = {
   commission: "Commission",
   transaction: "Transaction fee",
   service: "Service programmes",
+  promotion: "Promotion / campaign charges",
   affiliate: "Affiliate commission",
   shipping: "Shipping paid by you",
   sellerVoucher: "Your voucher",
@@ -148,7 +149,8 @@ export function MarketplaceOrdersPage() {
   const s = data?.summary;
   const anyFilter = Boolean(search.trim()) || Object.values(filters).some((v) => v !== "");
   const pages = data ? Math.max(1, Math.ceil(data.total / data.pageSize)) : 1;
-  const defaultsSet = rates && Object.values(rates.defaults).some((r) => r.commission || r.transaction || r.service || r.perOrder);
+  // Percentage rates entered for some platform (the RM 1 fulfillment fee per order is a default, not "set").
+  const defaultsSet = rates && Object.values(rates.defaults).some((r) => r.commission || r.transaction || r.service || r.promotion);
 
   return (
     <>
@@ -205,7 +207,7 @@ export function MarketplaceOrdersPage() {
 
       {rates && !defaultsSet && (
         <Notice tone="amber">
-          Fee rates aren't set, so orders without real fees show RM 0.00 in fees and profit looks higher than it is. Set each platform's rates in{" "}
+          Fee rates aren't set, so orders without real fees only carry the RM 1 fulfillment fee and profit looks higher than it is. Set each platform's rates in{" "}
           <Link to="/system/static" className="font-medium underline">
             Settings › Marketplace fees
           </Link>{" "}
@@ -501,7 +503,7 @@ function OrderRows({ o, isOpen, onToggle }) {
                     </li>
                   </ul>
                 )}
-                {o.fees.ratesMissing && <p className="mt-1 text-xs text-amber-800">No fee rates set for {PLATFORMS[o.platform]} yet.</p>}
+                {o.fees.ratesMissing && <p className="mt-1 text-xs text-amber-800">No commission or fee rates set for {PLATFORMS[o.platform]} yet: only the fixed fee per order is counted.</p>}
                 {o.payout != null && (
                   <p className="text-muted-foreground mt-2 text-xs">
                     Payout {signedRM(o.payout)}

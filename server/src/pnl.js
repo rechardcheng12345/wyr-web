@@ -1,6 +1,7 @@
 import { Prisma } from "@prisma/client";
 import { costingStartedAt } from "./costing.js";
 import { prisma } from "./db.js";
+import { forFees, loadRateBook, orderDay } from "./fee-rates.js";
 import { commissionOverrides, orderMoney } from "./fees.js";
 import { getSetting } from "./settings.js";
 import { WEBSITE_SOLD_STATUSES } from "./sold.js";
@@ -99,9 +100,11 @@ export async function collectSales(start, end, { fromDay, toDay } = {}) {
     mkt.map((o) => o.id),
   );
   const overrides = await commissionOverrides();
+  const book = await loadRateBook();
+  const ratesFor = (o) => forFees(book.on(o.platform, orderDay(o)));
   for (const o of mkt) {
     const L = mktCost.get(o.id);
-    const m = orderMoney(o, { costs: new Map(L ? [[o.id, L]] : []), overrides, startedAt });
+    const m = orderMoney(o, { costs: new Map(L ? [[o.id, L]] : []), overrides, startedAt, ratesFor });
     const sold = m.revenue > 0 || !m.reversed;
     sales.push({
       channel: o.platform,

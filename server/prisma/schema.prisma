@@ -630,6 +630,10 @@ model MarketplaceOrder {
   feeAffiliate     Decimal?               @map("fee_affiliate") @db.Decimal(10, 2)
   feeShipping      Decimal?               @map("fee_shipping") @db.Decimal(10, 2)
   sellerVoucher    Decimal?               @map("seller_voucher") @db.Decimal(10, 2)
+  // Platform promotion / campaign / voucher-programme charges (e.g. Shopee Voucher Xtra, campaign fees).
+  // sellerVoucher and feePromotion may also be set alone, by "charges" on a push, while the rest of the
+  // fees are still estimated (fees_source null): the estimate then adds them.
+  feePromotion     Decimal?               @map("fee_promotion") @db.Decimal(10, 2)
   feeOther         Decimal?               @map("fee_other") @db.Decimal(10, 2)
   payout           Decimal?               @db.Decimal(10, 2)
   paidOutAt        DateTime?              @map("paid_out_at") @db.Timestamp(0)
@@ -717,6 +721,32 @@ model VariantFeeRate {
 
   @@unique([variantId, platform])
   @@map("variant_fee_rates")
+}
+
+// A platform's default fee rates from a date on (src/fee-rates.js), for estimating fees of orders that
+// have no real fees yet. An order is estimated with the version in effect on its order date, so a
+// rate change never rewrites older estimates, and real (pushed or report) fees are never touched.
+// Rows are never edited: a change adds a row; the latest row for a date wins.
+model FeeRateVersion {
+  id             Int         @id @default(autoincrement())
+  platform       SkuPlatform
+  effectiveFrom  DateTime    @map("effective_from") @db.Date
+  // Percent of the item total (commission: of each item's price, unless the product has its own rate).
+  commissionPct  Decimal     @map("commission_pct") @db.Decimal(5, 2)
+  transactionPct Decimal     @map("transaction_pct") @db.Decimal(5, 2)
+  servicePct     Decimal     @map("service_pct") @db.Decimal(5, 2)
+  // Promotion / campaign / voucher-programme charges as a percent (e.g. Shopee Voucher Xtra).
+  promotionPct   Decimal     @map("promotion_pct") @db.Decimal(5, 2)
+  // Fixed RM per order: the RM 1 fulfillment cost per order, on all platforms (comment only, no DB change).
+  perOrder       Decimal     @map("per_order") @db.Decimal(10, 2)
+  // "api" (PUT /api/sync/fee-rates), "settings" (the Settings page) or "baseline" (the rates in use
+  // before the first change, so older orders keep them).
+  source         String      @db.VarChar(20)
+  note           String?     @db.VarChar(255)
+  createdAt      DateTime    @default(now()) @map("created_at") @db.Timestamp(0)
+
+  @@index([platform, effectiveFrom, id])
+  @@map("fee_rate_versions")
 }
 
 // How a platform's income/settlement report maps onto order fees (src/fee-reports.js): which sheet,

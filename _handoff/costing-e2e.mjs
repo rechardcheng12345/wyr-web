@@ -27,7 +27,7 @@ for (const t of [
   "cost_movements", "item_costs", "stock_movements", "marketplace_order_items", "marketplace_orders", "platform_skus",
   "document_lines", "documents", "clients", "order_items", "payments", "orders",
   "purchase_receipt_costs", "purchase_receipt_lines", "purchase_receipts", "purchase_order_lines", "purchase_orders", "variant_fee_rates",
-  "fee_report_presets", "fee_report_imports", "expenses", "sync_runs",
+  "fee_report_presets", "fee_report_imports", "expenses", "sync_runs", "fee_rate_versions",
   "inventory", "product_variants", "products", "stores", "settings",
 ]) {
   await prisma.$executeRawUnsafe(`DELETE FROM \`${t}\``);
@@ -247,7 +247,10 @@ const ledgerCost = async (orderNo) => {
 const feeOrder = { platform: "shopee", orderNo: "FEE-1", status: "completed", orderedAt: new Date().toISOString(), total: 40, items: [{ sku: "A-1", qty: 2, unitPrice: 10 }, { sku: "B-1", qty: 1, unitPrice: 20 }] };
 await sync([feeOrder]);
 let o = await orderIn("FEE-1");
-check(o?.fees.source === "estimate" && o.fees.total === 0 && o.fees.ratesMissing, "no rates set: fees estimated at 0 and flagged");
+// No percentage rates entered yet: the estimate is only the default RM 1 fulfillment fee per order, and the
+// order is still flagged as missing rates (the fixed fee alone doesn't count as rates being set).
+check(o?.fees.source === "estimate" && o.fees.total === 1 && o.fees.parts.other === 1 && o.fees.parts.commission === 0 && o.fees.ratesMissing, "no rates set: only the RM 1 fulfillment fee, flagged", JSON.stringify(o?.fees.parts));
+check((await api("/api/admin/settings")).data.filter((s) => /^fee_(shopee|lazada|tiktok)_per_order$/.test(s.key)).every((s) => s.defaultValue === 1 && s.value === 1), "fixed fee per order defaults to RM 1 on all three platforms");
 
 r = await api("/api/admin/settings", { method: "PUT", body: { values: { fee_shopee_commission_pct: "150" } } });
 check(r.status === 400 && r.data.fields?.fee_shopee_commission_pct, "a fee rate over 100% is refused");
@@ -697,6 +700,79 @@ r = await api("/api/admin/purchasing", { method: "POST", body: { supplier: "Taob
 check(r.data.source === "taobao" && r.data.currency === "MYR" && r.data.exchangeRate === 1 && r.data.total === 15, "Taobao purchase in MYR at rate 1");
 const listed = (await api("/api/admin/purchasing")).data.orders;
 check(listed.find((x) => x.id === rmbPo.id)?.source === "1688" && listed.some((x) => x.source === null && x.currency === "MYR" && x.exchangeRate === 1), "list shows the source; purchases without one stay MYR at rate 1");
+
+// --- Fee rates API: dated estimate rates, charges, status ----------------------------------------------
+const ratesApi = (body, q = "") => api(`/api/sync/fee-rates${q}`, { method: "PUT", body, headers: key });
+const tday = new Date(Date.now() + 8 * 3_600_000).toISOString().slice(0, 10);
+const tt = (orderNo, orderedAt, extra = {}) => ({ platform: "tiktok", orderNo, status: "completed", orderedAt, items: [{ sku: "A-1", qty: 2, unitPrice: 50 }], ...extra });
+check((await api("/api/sync/fee-rates")).status === 401, "fee rates need the sync key");
+r = await syncGet("/fee-rates?platform=shopee");
+const shopeeNow = r.data.platforms?.[0];
+check(r.status === 200 && shopeeNow?.current.commissionPct === 10 && shopeeNow.current.perOrder === 1 && shopeeNow.history.some((h) => h.source === "baseline") && shopeeNow.history.some((h) => h.source === "settings"), "Shopee rates set on the Settings page were kept as dated versions", JSON.stringify(shopeeNow?.current));
+
+await sync([
+  tt("TT-OLD", "2026-11-01T10:00:00+08:00"),
+  tt("TT-NEW", new Date().toISOString()),
+  tt("TT-FINAL", new Date().toISOString(), { fees: { commission: 7 }, feesFinal: true }),
+  tt("TT-CHG", new Date().toISOString(), { charges: { sellerVoucher: 3, promotion: 1.5 } }),
+]);
+o = await orderIn("TT-CHG");
+// TikTok has no rates yet: RM 1 fulfillment default + charges 3 + 1.50
+check(o.fees.source === "estimate" && o.fees.parts.sellerVoucher === 3 && o.fees.parts.promotion === 1.5 && o.fees.parts.other === 1 && o.fees.total === 5.5, "charges pushed on their own are added to the estimate", JSON.stringify(o.fees.parts));
+r = await sync([{ ...tt("TT-BAD", new Date().toISOString()), fees: { commission: 1 }, charges: { sellerVoucher: 1 } }, { ...tt("TT-BAD2", new Date().toISOString()), charges: { voucher: 1 } }]);
+check(r.data.summary.failed === 2 && /either fees or charges/.test(r.data.orders[0].error) && /Unknown charges key/.test(r.data.orders[1].error), "fees and charges together, or an unknown charge, are refused");
+
+const versionsBefore = await prisma.feeRateVersion.count();
+r = await ratesApi({ platform: "tiktok", commissionPct: 6, perOrder: 0.5, note: "TikTok Dec rates" }, "?dryRun=1");
+const dry = r.data.results?.[0];
+// Before (default RM 1 per order): TT-NEW 1.00 + TT-CHG 1.00 + charges 4.50 = 6.50.
+// After (test rates 6% and RM 0.50): TT-NEW 6% of 100 + 0.50 = 6.50; TT-CHG 6.50 + 4.50 = 11.00 -> 17.50.
+check(r.status === 200 && r.data.dryRun && dry.result === "would_change" && dry.reEstimated === 2 && dry.untouchedRealFees === 1 && dry.estimatedFees.before === 6.5 && dry.estimatedFees.after === 17.5, "dry run: 2 estimated orders re-estimated, the final one untouched", JSON.stringify(dry));
+check((await prisma.feeRateVersion.count()) === versionsBefore, "dry run saves nothing");
+r = await ratesApi({ platform: "TikTok Shop", commissionPct: 6, perOrder: 0.5, note: "TikTok Dec rates" });
+check(r.data.results?.[0].result === "changed" && r.data.results[0].version.effectiveFrom === tday && r.data.results[0].changed.commissionPct.to === 6, "rates changed from today");
+const ttVersions = await prisma.feeRateVersion.findMany({ where: { platform: "tiktok" }, orderBy: { id: "asc" } });
+check(ttVersions.length === 2 && ttVersions[0].source === "baseline" && ttVersions[0].effectiveFrom.toISOString().slice(0, 10) === "2000-01-01" && Number(ttVersions[0].commissionPct) === 0, "first change keeps the old rates as a baseline");
+check((await orderIn("TT-NEW")).fees.total === 6.5 && (await orderIn("TT-NEW")).fees.ratesFrom === tday, "an estimated order from today uses the new rates");
+check((await orderIn("TT-OLD")).fees.total === 1 && (await orderIn("TT-OLD")).fees.ratesFrom === "2000-01-01", "an older estimated order keeps the rates of its day (baseline: RM 1 fulfillment only)");
+check((await orderIn("TT-FINAL")).fees.total === 7 && (await orderIn("TT-FINAL")).fees.final === true, "an order with final fees is untouched");
+check((await api("/api/admin/settings")).data.find((s) => s.key === "fee_tiktok_commission_pct")?.value === 6, "Settings page shows the rate in effect today");
+
+r = await ratesApi({ platform: "tiktok", servicePct: 1 });
+check(r.data.results[0].rates.commissionPct === 6 && r.data.results[0].rates.servicePct === 1, "a partial change keeps the other rates");
+r = await ratesApi({ platform: "tiktok", commissionPct: 6, servicePct: 1 });
+check(r.data.results[0].result === "unchanged", "same rates again: unchanged, nothing saved");
+r = await ratesApi({ changes: [{ platform: "tiktok", effectiveFrom: "2030-01-01", rates: { promotionPct: 2 }, note: "Voucher Xtra from 2030" }] });
+check(r.data.results[0].result === "changed" && (await api("/api/admin/settings")).data.find((s) => s.key === "fee_tiktok_promotion_pct")?.value === 0, "a future change doesn't touch today's Settings");
+await sync([tt("TT-2030", "2030-02-01T10:00:00+08:00")]);
+o = await orderIn("TT-2030");
+check(o.fees.parts.promotion === 2 && o.fees.parts.commission === 6 && o.fees.ratesFrom === "2030-01-01", "an order after the future date uses it (2% promotion)", JSON.stringify(o.fees.parts));
+for (const [body, label] of [
+  [{ platform: "tiktok", commissionPct: 150 }, "over 100%"],
+  [{ platform: "tiktok", commission: 5 }, "unknown field"],
+  [{ platform: "zalora", commissionPct: 5 }, "bad platform"],
+  [{ platform: "tiktok", effectiveFrom: "1/12/2026", commissionPct: 5 }, "bad date"],
+  [{ platform: "tiktok", note: "nothing" }, "no rate"],
+]) {
+  r = await ratesApi(body);
+  check(r.status === 400, `refused: ${label}`, r.data.error);
+}
+
+r = await syncGet("/status");
+const ttStatus = r.data.platforms.find((p) => p.platform === "tiktok");
+check(r.data.feeRatesChangedAt && ttStatus.feeRates.current.commissionPct === 6 && ttStatus.feeRates.upcoming.length === 1 && ttStatus.feeRates.lastChange.effectiveFrom === "2030-01-01", "sync status shows current, upcoming and the last change", JSON.stringify(ttStatus.feeRates.current));
+r = await syncGet("/fee-rates?platform=tiktok&history=10");
+check(r.data.platforms[0].history.length === 4 && r.data.platforms[0].history[0].note === "Voucher Xtra from 2030" && r.data.fields.promotionPct, "history newest first, with notes");
+check((await syncGet("/fee-rates?platform=zalora")).status === 400, "unknown platform refused");
+
+r = await api("/api/admin/settings", { method: "PUT", body: { values: { fee_lazada_commission_pct: "4" } } });
+const lzVersions = await prisma.feeRateVersion.findMany({ where: { platform: "lazada" }, orderBy: { id: "asc" } });
+check(r.status === 200 && lzVersions.length === 2 && lzVersions[1].source === "settings" && Number(lzVersions[1].commissionPct) === 4 && Number(lzVersions[0].commissionPct) === 0, "a Settings page change is dated from today, old rate kept as baseline");
+
+await sync([tt("TT-CHG", new Date().toISOString(), { charges: null })]);
+check((await orderIn("TT-CHG")).fees.total === 7.5, "charges: null clears them (6% + 0.50 + 1% of 100)");
+r = await sync([{ platform: "shopee", orderNo: "RPT-1", status: "completed", items: [{ sku: "A-1", qty: 2, unitPrice: 15 }], charges: { sellerVoucher: 9 } }]);
+check(Number((await prisma.marketplaceOrder.findFirst({ where: { orderNo: "RPT-1" } })).sellerVoucher) === 0, "charges never change report fees");
 
 server.close();
 await prisma.$disconnect();

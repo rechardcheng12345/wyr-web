@@ -18,13 +18,14 @@ const CATEGORY_LABELS = {
   commission: "Commission",
   transaction: "Transaction / payment fee",
   service: "Service programme fee",
+  promotion: "Promotion / campaign charge",
   affiliate: "Affiliate commission",
   shipping: "Shipping paid by you",
   sellerVoucher: "Your voucher / discount",
   other: "Other adjustment",
   payout: "Payout (what you received)",
 };
-const CATEGORY_ORDER = ["ignore", "commission", "transaction", "service", "affiliate", "shipping", "sellerVoucher", "other", "payout"];
+const CATEGORY_ORDER = ["ignore", "commission", "transaction", "service", "promotion", "affiliate", "shipping", "sellerVoucher", "other", "payout"];
 const plural = (n, word) => `${formatNumber(n)} ${word}${n === 1 ? "" : "s"}`;
 const signedRM = (n) => (n < 0 ? `−${formatRM(-n)}` : formatRM(n));
 

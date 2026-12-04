@@ -3,6 +3,7 @@ import express, { Router } from "express";
 import { safeEqual } from "../auth.js";
 import { costSale } from "../costing.js";
 import { prisma } from "../db.js";
+import { RateError, changeRates, rateOverview } from "../fee-rates.js";
 import { createLimiter } from "../rate-limit.js";
 import { MARKETPLACE_SOLD_STATUSES, clearSoldCache } from "../sold.js";
 import { logStockMovement } from "../stock.js";
@@ -132,12 +133,16 @@ const FEE_FIELDS = {
   commission: "feeCommission",
   transaction: "feeTransaction",
   service: "feeService",
+  promotion: "feePromotion",
   affiliate: "feeAffiliate",
   shipping: "feeShipping",
   sellerVoucher: "sellerVoucher",
   other: "feeOther",
 };
 const FEE_COLUMNS = Object.values(FEE_FIELDS);
+// "charges": known charges sent while the rest of the fees are still unknown (e.g. Lazada/TikTok via
+// BigSeller): saved in their fee columns without marking the fees real, and added to the estimate.
+const CHARGE_FIELDS = { sellerVoucher: "sellerVoucher", promotion: "feePromotion" };
 
 /** The money side of an order. Only keys present in the request are returned, so absent ones keep their saved value. */
 function parseFinance(raw) {
@@ -155,6 +160,19 @@ function parseFinance(raw) {
         finance[column] = (key === "other" ? signedMoney : money)(fees[key], `fees.${key}`);
       }
       finance.feesSource = "sync";
+    }
+  }
+  if ("charges" in raw) {
+    const charges = raw.charges;
+    if (raw.fees && typeof raw.fees === "object") throw new InputError("Send either fees or charges, not both: with fees, put sellerVoucher and promotion inside fees");
+    if (charges === null) {
+      for (const column of Object.values(CHARGE_FIELDS)) finance[column] = null;
+    } else {
+      if (typeof charges !== "object" || Array.isArray(charges)) throw new InputError('charges must be an object, e.g. { "sellerVoucher": 2.00 }, or null');
+      const unknown = Object.keys(charges).filter((key) => !Object.hasOwn(CHARGE_FIELDS, key));
+      if (unknown.length) throw new InputError(`Unknown charges key: ${unknown.join(", ")}. Use ${Object.keys(CHARGE_FIELDS).join(", ")}`);
+      // Only the keys sent change; the others keep their saved value.
+      for (const [key, column] of Object.entries(CHARGE_FIELDS)) if (key in charges) finance[column] = money(charges[key], `charges.${key}`);
     }
   }
   if ("payout" in raw) finance.payout = signedMoney(raw.payout, "payout");
@@ -430,7 +448,7 @@ const SYNC_PLATFORMS = ["shopee", "lazada", "tiktok"];
  */
 syncRouter.get("/status", async (_req, res, next) => {
   try {
-    const [lastRuns, saved, notFinal, unmatched, stock] = await Promise.all([
+    const [lastRuns, saved, notFinal, unmatched, stock, rates] = await Promise.all([
       Promise.all(SYNC_PLATFORMS.map((platform) => prisma.syncRun.findFirst({ where: { platform }, orderBy: { id: "desc" } }))),
       prisma.marketplaceOrder.groupBy({ by: ["platform", "status"], _count: { _all: true } }),
       prisma.marketplaceOrder.groupBy({
@@ -444,14 +462,18 @@ syncRouter.get("/status", async (_req, res, next) => {
         WHERE i.variant_id IS NULL AND i.no_stock = false
         GROUP BY o.platform, i.sku ORDER BY orders DESC`,
       prisma.inventory.aggregate({ _max: { syncedAt: true } }),
+      rateOverview(),
     ]);
     const lastFailedRun = await prisma.syncRun.findFirst({ where: { platform: null }, orderBy: { id: "desc" } });
     res.json({
       serverTime: new Date(),
       lastStockSyncAt: stock._max.syncedAt ?? null,
+      // When estimate fee rates last changed (any platform); per platform under feeRates.
+      feeRatesChangedAt: rates.lastChangedAt,
       platforms: SYNC_PLATFORMS.map((platform, i) => {
         const run = lastRuns[i];
         const counts = saved.filter((s) => s.platform === platform);
+        const r = rates.platforms.find((x) => x.platform === platform);
         return {
           platform,
           lastSyncAt: run?.createdAt ?? null,
@@ -462,11 +484,67 @@ syncRouter.get("/status", async (_req, res, next) => {
           unmatchedSkus: unmatched
             .filter((u) => u.platform === platform)
             .map((u) => ({ sku: u.sku, orders: Number(u.orders), qty: Number(u.qty), lastSeenAt: u.lastSeenAt })),
+          // The rates estimated fees use today, any change scheduled for later, and the last change.
+          feeRates: { current: r.current, upcoming: r.upcoming, lastChange: r.lastChange },
         };
       }),
       // Orders whose platform couldn't be read, from the last push that had any.
       unknownPlatform: lastFailedRun ? { at: lastFailedRun.createdAt, failed: lastFailedRun.failed } : null,
     });
+  } catch (err) {
+    next(err);
+  }
+});
+
+/**
+ * GET /fee-rates?platform=&history=: the default rates estimated fees use (src/fee-rates.js), per
+ * platform: in effect today, scheduled, and the change history (newest first, default 50).
+ */
+syncRouter.get("/fee-rates", async (req, res, next) => {
+  try {
+    const platform = req.query.platform == null || req.query.platform === "" ? null : PLATFORMS[String(req.query.platform).trim().toLowerCase()];
+    if (req.query.platform && !platform) return void res.status(400).json({ error: "platform must be shopee, lazada or tiktok" });
+    const historyLimit = Math.min(500, Math.max(1, Math.floor(Number(req.query.history) || 50)));
+    const overview = await rateOverview({ historyLimit });
+    res.json({
+      fields: RATE_FIELDS_HELP,
+      lastChangedAt: overview.lastChangedAt,
+      platforms: overview.platforms.filter((p) => !platform || p.platform === platform),
+    });
+  } catch (err) {
+    next(err);
+  }
+});
+
+const RATE_FIELDS_HELP = {
+  commissionPct: "Commission, % of each item's price (a product's own rate from the fee rates sheet wins)",
+  transactionPct: "Transaction / payment fee, % of the item total",
+  servicePct: "Service programmes (free shipping, cashback), % of the item total",
+  promotionPct: "Promotion / campaign / voucher programmes (e.g. Voucher Xtra), % of the item total",
+  perOrder: "Fixed RM per order: the RM 1 fulfillment cost per order (all platforms, default 1), plus any fixed platform charge",
+};
+
+/**
+ * PUT /fee-rates: change estimate rates from a date on. Body: one change, or { changes: [...] }. A change:
+ * { platform, effectiveFrom?: "YYYY-MM-DD" (default today, Malaysia), commissionPct?, transactionPct?,
+ * servicePct?, promotionPct?, perOrder?, note? } (or the rates under "rates"); rates left out keep the
+ * value in effect on that date. ?dryRun=1 reports what would change and which orders would be
+ * re-estimated, without saving. Only orders without real fees are re-estimated.
+ */
+syncRouter.put("/fee-rates", async (req, res, next) => {
+  try {
+    const list = Array.isArray(req.body?.changes) ? req.body.changes : req.body && typeof req.body === "object" && !("changes" in req.body) ? [req.body] : null;
+    if (!list?.length) return void res.status(400).json({ error: 'Send one change { "platform": "shopee", "commissionPct": 11 } or { "changes": [ ... ] }' });
+    if (list.length > 50) return void res.status(400).json({ error: "At most 50 changes per request" });
+    const dryRun = isDryRun(req);
+    let results;
+    try {
+      results = await changeRates(list, { dryRun });
+    } catch (err) {
+      if (err instanceof RateError) return void res.status(400).json({ error: err.message });
+      throw err;
+    }
+    res.json({ dryRun, results, ...(dryRun ? {} : { current: (await rateOverview()).platforms.map((p) => ({ platform: p.platform, ...p.current })) }) });
   } catch (err) {
     next(err);
   }
