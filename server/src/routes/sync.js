@@ -521,7 +521,7 @@ const RATE_FIELDS_HELP = {
   transactionPct: "Transaction / payment fee, % of the item total",
   servicePct: "Service programmes (free shipping, cashback), % of the item total",
   promotionPct: "Promotion / campaign / voucher programmes (e.g. Voucher Xtra), % of the item total",
-  perOrder: "Fixed RM per order (e.g. Shopee's RM 1)",
+  perOrder: "Fixed RM per order: the RM 1 fulfillment cost per order (all platforms, default 1), plus any fixed platform charge",
 };
 
 /**

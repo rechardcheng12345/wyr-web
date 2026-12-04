@@ -91,7 +91,9 @@ export function orderFees(order, overrides, ratesFor = null) {
   parts.sellerVoucher += charges.sellerVoucher;
   parts.promotion += charges.promotion;
   for (const k of FEE_PARTS) parts[k] = round2(parts[k]);
-  const ratesMissing = !usedOverride && rates.commission === 0 && rates.transaction === 0 && rates.service === 0 && !rates.promotion && rates.perOrder === 0;
+  // No percentage rate entered (and no product's own rate): the estimate is only the fixed per-order fee
+  // (the RM 1 fulfillment default), so the platform's commission and fees are missing.
+  const ratesMissing = !usedOverride && rates.commission === 0 && rates.transaction === 0 && rates.service === 0 && !rates.promotion;
   return {
     source: "estimate",
     final: false,

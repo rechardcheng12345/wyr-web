@@ -68,17 +68,19 @@ export const REFUND_DAYS = 7;
 
 export const SYNC_STALE_HOURS = 24;
 
-/**
- * Marketplace fee estimates, used for orders whose real fees haven't been sent or uploaded yet
- * (src/fees.js). Percent of the selling price, plus a fixed amount per order. 0 until the owner fills
- * them in from his fee sheet; a product's own commission rate (fee rates sheet) beats the default.
- */
 /** Payment gateway charge on each paid website order, for the P&L: percent of the total plus a fixed RM. */
 export const GATEWAY_FEE_PCT = 0;
 export const GATEWAY_FEE_PER_ORDER = 0;
 
+/**
+ * Marketplace fee estimates, used for orders whose real fees haven't been sent or uploaded yet
+ * (src/fees.js, dated versions in src/fee-rates.js). Percentages of the selling price: 0 until the owner
+ * fills them in from his fee sheet; a product's own commission rate (fee rates sheet) beats the default.
+ * perOrder is the RM 1 fulfillment cost the owner pays on every order, on all three platforms.
+ */
+export const FULFILLMENT_FEE_PER_ORDER = 1;
 export const MARKETPLACE_FEE_DEFAULTS = {
-  shopee: { commission: 0, transaction: 0, service: 0, promotion: 0, perOrder: 0 },
-  lazada: { commission: 0, transaction: 0, service: 0, promotion: 0, perOrder: 0 },
-  tiktok: { commission: 0, transaction: 0, service: 0, promotion: 0, perOrder: 0 },
+  shopee: { commission: 0, transaction: 0, service: 0, promotion: 0, perOrder: FULFILLMENT_FEE_PER_ORDER },
+  lazada: { commission: 0, transaction: 0, service: 0, promotion: 0, perOrder: FULFILLMENT_FEE_PER_ORDER },
+  tiktok: { commission: 0, transaction: 0, service: 0, promotion: 0, perOrder: FULFILLMENT_FEE_PER_ORDER },
 };

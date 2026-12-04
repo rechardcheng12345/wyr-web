@@ -157,8 +157,8 @@ const FEE_SETTINGS = FEE_PLATFORMS.flatMap(([p, name]) => [
   {
     key: `fee_${p}_per_order`,
     group: "Marketplace fees (estimates)",
-    label: `${name}: fixed fee per order`,
-    help: "A flat charge on every order, if the platform has one (e.g. Shopee's RM 1).",
+    label: `${name}: fixed fee per order (fulfillment)`,
+    help: "A flat cost on every order: the RM 1 fulfillment cost per order, on every platform, plus any fixed platform charge.",
     type: "money",
     defaultValue: MARKETPLACE_FEE_DEFAULTS[p].perOrder,
     parse: money,

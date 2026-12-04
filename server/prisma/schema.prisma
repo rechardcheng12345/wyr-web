@@ -737,7 +737,7 @@ model FeeRateVersion {
   servicePct     Decimal     @map("service_pct") @db.Decimal(5, 2)
   // Promotion / campaign / voucher-programme charges as a percent (e.g. Shopee Voucher Xtra).
   promotionPct   Decimal     @map("promotion_pct") @db.Decimal(5, 2)
-  // Fixed RM per order (e.g. Shopee's RM 1 per order).
+  // Fixed RM per order: the RM 1 fulfillment cost per order, on all platforms (comment only, no DB change).
   perOrder       Decimal     @map("per_order") @db.Decimal(10, 2)
   // "api" (PUT /api/sync/fee-rates), "settings" (the Settings page) or "baseline" (the rates in use
   // before the first change, so older orders keep them).
