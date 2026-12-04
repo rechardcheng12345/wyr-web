@@ -1,4 +1,4 @@
-import { Building2, Check, CheckCheck, Copy, Download, FileText, ImageOff, Loader2, MapPin, PackageCheck, Phone, RefreshCw, StickyNote, Tag, Truck, Undo2 } from "lucide-react";
+import { Ban, Building2, Check, CheckCheck, Copy, Download, FileText, ImageOff, Loader2, MapPin, PackageCheck, Phone, RefreshCw, StickyNote, Tag, Truck, Undo2 } from "lucide-react";
 import { useCallback, useEffect, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { Pagination, usePagination } from "@/components/Pagination";
@@ -10,14 +10,14 @@ import { Modal } from "../components/Modal";
 import { PageHeader } from "../components/PageHeader";
 import { PrintMenu } from "../components/PrintOrder";
 import { formatRM } from "../format";
-import { completeOrder, exportPaidOrdersUrl, listOrders, orderInvoiceUrl, shipOrder, unshipOrder } from "../services/ordersService";
+import { completeOrder, exportPaidOrdersUrl, listOrders, orderInvoiceUrl, shipOrder, unshipOrder, voidOrder } from "../services/ordersService";
 
 const TABS = [
   { key: "to_ship", label: "To ship" },
   { key: "shipped", label: "Shipped" },
   { key: "completed", label: "Completed" },
   { key: "awaiting_payment", label: "Awaiting payment" },
-  { key: "cancelled", label: "Cancelled" },
+  { key: "cancelled", label: "Cancelled & voided" },
 ];
 
 const COURIERS = ["J&T Express", "Pos Laju", "Ninja Van", "DHL eCommerce", "City-Link Express", "SPX Express", "Flash Express", "GDex", "Lalamove", "Self pickup"];
@@ -30,6 +30,7 @@ const STATUS_LABEL = {
   completed: "Completed",
   cancelled: "Cancelled",
   refunded: "Refunded",
+  voided: "Voided",
 };
 
 const STATUS_CLASS = {
@@ -40,7 +41,10 @@ const STATUS_CLASS = {
   completed: "bg-emerald-50 text-emerald-700",
   cancelled: "bg-red-50 text-red-700",
   refunded: "bg-red-50 text-red-700",
+  voided: "bg-slate-200 text-slate-700",
 };
+
+const PAID = ["paid", "sent_to_bigseller", "shipped", "completed"];
 
 function timeAgo(iso) {
   if (!iso) return "";
@@ -69,6 +73,7 @@ export function PendingOrdersPage() {
   const [shipping, setShipping] = useState(null);
   const [notice, setNotice] = useState("");
   const [exportOpen, setExportOpen] = useState(false);
+  const [voiding, setVoiding] = useState(null);
 
   const load = useCallback(async (which) => {
     setLoading(true);
@@ -176,10 +181,23 @@ export function PendingOrdersPage() {
               onShip={() => setShipping(o)}
               onUnship={() => run(unshipOrder, o, `${o.orderNo} moved back to To ship.`)}
               onComplete={() => run(completeOrder, o, `${o.orderNo} marked completed.`)}
+              onVoid={() => setVoiding(o)}
             />
           ))}
           <Pagination {...paging} label="Orders" />
         </div>
+      )}
+
+      {voiding && (
+        <VoidDialog
+          order={voiding}
+          lastStockSyncAt={data?.lastStockSyncAt ?? null}
+          onClose={() => setVoiding(null)}
+          onVoided={(o, restocked) => {
+            setVoiding(null);
+            afterChange(`${o.orderNo} voided${restocked ? " and its stock put back" : ""}. It no longer counts as a sale.`);
+          }}
+        />
       )}
 
       {shipping && (
@@ -196,10 +214,11 @@ export function PendingOrdersPage() {
   );
 }
 
-function OrderCard({ order: o, onShip, onUnship, onComplete }) {
+function OrderCard({ order: o, onShip, onUnship, onComplete, onVoid }) {
   const [copied, setCopied] = useState(false);
   const navigate = useNavigate();
   const toShip = o.status === "paid" || o.status === "sent_to_bigseller";
+  const invoiced = o.paidAt && PAID.includes(o.status);
   const pieces = o.items.reduce((s, i) => s + (i.qty ?? 0), 0);
 
   async function copyAddress() {
@@ -219,9 +238,13 @@ function OrderCard({ order: o, onShip, onUnship, onComplete }) {
         <span className={cn("rounded-md px-2 py-0.5 text-xs font-medium", STATUS_CLASS[o.status])}>{STATUS_LABEL[o.status] ?? o.status}</span>
         <span className="text-muted-foreground rounded-md border px-2 py-0.5 text-xs">{o.registered ? "Member" : "Guest"}</span>
         <span className="text-muted-foreground text-xs">
-          {o.paidAt ? `Paid ${formatDateTime(o.paidAt)} · ${timeAgo(o.paidAt)}` : `Placed ${formatDateTime(o.createdAt)}`}
+          {o.voidedAt
+            ? `Voided ${formatDateTime(o.voidedAt)}${o.paidAt ? ` · was paid ${formatDateTime(o.paidAt)}` : ""}`
+            : o.paidAt
+              ? `Paid ${formatDateTime(o.paidAt)} · ${timeAgo(o.paidAt)}`
+              : `Placed ${formatDateTime(o.createdAt)}`}
         </span>
-        <span className="ml-auto text-sm font-semibold tabular-nums">{formatRM(o.total)}</span>
+        <span className={cn("ml-auto text-sm font-semibold tabular-nums", o.status === "voided" && "text-muted-foreground line-through")}>{formatRM(o.total)}</span>
       </header>
 
       <div className="grid gap-5 p-4 md:grid-cols-5">
@@ -312,7 +335,7 @@ function OrderCard({ order: o, onShip, onUnship, onComplete }) {
       <footer className="flex flex-wrap items-center justify-end gap-2 border-t px-4 py-3">
         <div className="mr-auto flex gap-2">
           <PrintMenu order={o} />
-          {o.paidAt && (
+          {invoiced && (
             <Button asChild variant="outline" title="Download this order's invoice as PDF">
               <a href={orderInvoiceUrl(o.id)} download data-testid="admin-download-invoice">
                 <Download />
@@ -320,13 +343,19 @@ function OrderCard({ order: o, onShip, onUnship, onComplete }) {
               </a>
             </Button>
           )}
-          {o.paidAt && (
+          {invoiced && (
             <Button variant="outline" onClick={() => navigate("/system/documents?type=invoice", { state: { fromOrder: o } })} title="Formal invoice for this order">
               <FileText />
               Invoice
             </Button>
           )}
         </div>
+        {PAID.includes(o.status) && (
+          <Button variant="ghost" className="text-red-600 hover:bg-red-50 hover:text-red-700" onClick={onVoid} title="A test or dummy order: stop counting it as a sale" data-testid="void-order">
+            <Ban />
+            Void
+          </Button>
+        )}
         {toShip && (
           <Button onClick={onShip}>
             <Truck />
@@ -415,6 +444,66 @@ function ShipDialog({ order, onClose, onShipped }) {
         </FormField>
         {error && <p className="text-destructive text-sm">{error}</p>}
       </form>
+    </Modal>
+  );
+}
+
+function VoidDialog({ order, lastStockSyncAt, onClose, onVoided }) {
+  // A BigSeller stock push after the payment already gives the true count, so putting pieces back would
+  // count them twice; before one, the website number is still short by this order.
+  const syncedSince = Boolean(lastStockSyncAt && order.paidAt && new Date(lastStockSyncAt) > new Date(order.paidAt));
+  const [restock, setRestock] = useState(!syncedSince && order.status !== "shipped" && order.status !== "completed");
+  const [error, setError] = useState("");
+  const [busy, setBusy] = useState(false);
+  const pieces = order.items.reduce((s, i) => s + (i.qty ?? 0), 0);
+
+  async function onSubmit() {
+    setBusy(true);
+    setError("");
+    try {
+      onVoided(await voidOrder(order.id, restock), restock);
+    } catch (err) {
+      setError(err.message);
+      setBusy(false);
+    }
+  }
+
+  return (
+    <Modal
+      open
+      onClose={onClose}
+      title={`Void ${order.orderNo}?`}
+      footer={
+        <>
+          <Button variant="outline" onClick={onClose}>
+            Keep order
+          </Button>
+          <Button className="bg-red-600 text-white hover:bg-red-700" onClick={onSubmit} disabled={busy} data-testid="void-confirm">
+            {busy ? <Loader2 className="animate-spin" /> : <Ban />}
+            Void order
+          </Button>
+        </>
+      }
+    >
+      <div className="flex flex-col gap-4 text-sm">
+        <p>
+          For a test or dummy order. It stays on record under <strong>Cancelled &amp; voided</strong> but stops counting as a sale: it leaves Sales Performance, Profit &amp; Loss,
+          the BigSeller CSV export and the products&apos; sold counts, and its invoice is no longer offered. No money is refunded and the customer isn&apos;t emailed.
+        </p>
+        <label className="flex items-start gap-2.5 rounded-lg border p-3">
+          <input type="checkbox" checked={restock} onChange={(e) => setRestock(e.target.checked)} className="accent-primary mt-0.5 size-4" data-testid="void-restock" />
+          <span>
+            Put the {pieces} piece{pieces === 1 ? "" : "s"} back into website stock
+            <span className="text-muted-foreground mt-1 block text-xs">
+              {syncedSince
+                ? `Stock was last synced from BigSeller on ${formatDateTime(lastStockSyncAt)}, after this order was paid, so the number already counts these pieces. Leave this off.`
+                : "Tick this if the pieces never left the shelf. The next BigSeller stock sync sets the number anyway."}
+            </span>
+          </span>
+        </label>
+        {order.status === "sent_to_bigseller" && <p className="rounded-md bg-amber-50 px-3 py-2 text-amber-900">This order was sent to BigSeller. Cancel it there too.</p>}
+        {error && <p className="text-destructive">{error}</p>}
+      </div>
     </Modal>
   );
 }

@@ -22,6 +22,7 @@ export const STATUS_LABELS = {
   completed: "Completed",
   cancelled: "Cancelled",
   refunded: "Refunded",
+  voided: "Cancelled",
 };
 
 export const STATUS_TONES = {
@@ -32,6 +33,7 @@ export const STATUS_TONES = {
   completed: "bg-emerald-50 text-emerald-800 ring-emerald-200",
   cancelled: "bg-slate-100 text-slate-600 ring-slate-200",
   refunded: "bg-slate-100 text-slate-600 ring-slate-200",
+  voided: "bg-slate-100 text-slate-600 ring-slate-200",
 };
 
 export function formatDateTime(value) {

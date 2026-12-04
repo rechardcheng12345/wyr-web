@@ -1,6 +1,7 @@
 import { Router } from "express";
 import { requireAdmin } from "../auth.js";
 import { prisma } from "../db.js";
+import { CheckoutError, voidPaidOrder } from "../orders.js";
 import { sendOrderShippedEmail } from "../order-emails.js";
 import { hasInvoice, invoiceFileName, loadInvoiceOrder, renderOrderInvoice } from "../invoice-pdf.js";
 
@@ -12,7 +13,7 @@ const TABS = {
   shipped: { statuses: ["shipped"], orderBy: [{ id: "desc" }] },
   completed: { statuses: ["completed"], orderBy: [{ id: "desc" }] },
   awaiting_payment: { statuses: ["pending_payment"], orderBy: [{ id: "desc" }] },
-  cancelled: { statuses: ["cancelled", "refunded"], orderBy: [{ id: "desc" }] },
+  cancelled: { statuses: ["cancelled", "refunded", "voided"], orderBy: [{ id: "desc" }] },
 };
 
 const MAX_ROWS = 200;
@@ -42,6 +43,7 @@ function serialize(o) {
     paidAt: o.paidAt,
     shippedAt: o.shippedAt,
     completedAt: o.completedAt,
+    voidedAt: o.voidedAt,
     expiresAt: o.expiresAt,
     registered: o.customerId != null,
     subtotal: o.subtotal?.toNumber() ?? null,
@@ -158,11 +160,13 @@ adminOrdersRouter.get("/counts", async (_req, res) => {
 
 adminOrdersRouter.get("/", async (req, res) => {
   const tab = TABS[req.query.tab] ? req.query.tab : "to_ship";
-  const [orders, counts] = await Promise.all([
+  const [orders, counts, lastStockSync] = await Promise.all([
     prisma.order.findMany({ where: { status: { in: TABS[tab].statuses } }, include, orderBy: TABS[tab].orderBy, take: MAX_ROWS }),
     tabCounts(),
+    // The void dialog's hint: a BigSeller stock push after an order's payment already counts its pieces.
+    prisma.stockMovement.findFirst({ where: { reason: "stock_count" }, orderBy: { id: "desc" }, select: { createdAt: true } }),
   ]);
-  res.json({ tab, orders: orders.map(serialize), counts });
+  res.json({ tab, orders: orders.map(serialize), counts, lastStockSyncAt: lastStockSync?.createdAt ?? null });
 });
 
 adminOrdersRouter.get("/:id/invoice.pdf", async (req, res) => {
@@ -188,6 +192,20 @@ adminOrdersRouter.post("/:id/ship", async (req, res) => {
   if (count === 0) return badRequest(res, 409, `Can't ship an order that is ${order.status.replace(/_/g, " ")}`);
   const changed = order.status !== "shipped" || order.courier !== courier || (order.trackingNo ?? "") !== trackingNo;
   if (changed) sendOrderShippedEmail(order.id).catch((err) => console.error(`[mail] shipped email for ${order.orderNo} failed:`, err));
+  await respondWithOrder(res, order.id);
+});
+
+// Voids a paid order by hand (a test/dummy order): it stops counting as a sale everywhere. Body
+// { restock: true } also puts its pieces back into website stock. See voidPaidOrder in src/orders.js.
+adminOrdersRouter.post("/:id/void", async (req, res) => {
+  const order = await findOrder(req, res);
+  if (!order) return;
+  try {
+    await voidPaidOrder(order.id, { restock: req.body?.restock === true });
+  } catch (err) {
+    if (err instanceof CheckoutError) return badRequest(res, err.status, err.message);
+    throw err;
+  }
   await respondWithOrder(res, order.id);
 });
 

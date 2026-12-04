@@ -38,6 +38,7 @@ const REASONS = {
   do_void: "Delivery order voided",
   import: "Import",
   cancel: "Order cancelled",
+  void: "Website order voided",
 };
 
 const dateTime = (iso) => (iso ? new Date(iso).toLocaleString("en-MY", { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" }) : "");

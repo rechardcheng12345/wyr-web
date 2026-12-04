@@ -216,6 +216,8 @@ enum OrderStatus {
   completed
   cancelled
   refunded
+  // A paid order the owner voided by hand (a test/dummy order): no sale anywhere, see voidPaidOrder.
+  voided
 }
 
 model Order {
@@ -247,6 +249,7 @@ model Order {
   paidAt           DateTime?    @map("paid_at") @db.Timestamp(0)
   shippedAt        DateTime?    @map("shipped_at") @db.Timestamp(0)
   completedAt      DateTime?    @map("completed_at") @db.Timestamp(0)
+  voidedAt         DateTime?    @map("voided_at") @db.Timestamp(0)
   customer         Customer?    @relation(fields: [customerId], references: [id])
   items            OrderItem[]
   payments         Payment[]
