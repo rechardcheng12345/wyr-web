@@ -1,10 +1,12 @@
 import { randomInt } from "node:crypto";
 import { Prisma } from "@prisma/client";
+import { costSale } from "./costing.js";
 import { prisma } from "./db.js";
 import { displayNameOf } from "./display-name.js";
 import { priceLadder, unitPriceCents as tierUnitPriceCents } from "./pricing.js";
 import { getSetting } from "./settings.js";
 import { isMalaysianState, physicalSubtotalCents, quoteShipping, shippingSummary } from "./shipping.js";
+import { WEBSITE_SOLD_STATUSES } from "./sold.js";
 import { logStockMovement, minQtyFor, sellableQty, sellableSql } from "./stock.js";
 import { applyVoucher, normalizeCode } from "./vouchers.js";
 
@@ -303,6 +305,38 @@ export async function cancelUnpaidOrder(orderId) {
       await tx.$executeRaw`UPDATE inventory SET reserved = GREATEST(reserved - ${item.qty ?? 0}, 0) WHERE variant_id = ${item.variantId}`;
     }
     return true;
+  }, STOCK_TX);
+}
+
+/**
+ * Voids a paid website order by hand (a test/dummy order): status "voided", so it counts as no sale in the
+ * reports, sold counts, CSV export and costing (costSale returns its pieces at the cost they left with),
+ * and a late gateway callback can't revive it (settlePaidOrder only revives "cancelled"). The voucher use
+ * is given back. Website stock is put back only with `restock` (the owner decides: after a BigSeller stock
+ * push the number is already right). Refused while a quotation, invoice or DO for the order isn't void.
+ */
+export async function voidPaidOrder(orderId, { restock = false } = {}) {
+  return prisma.$transaction(async (tx) => {
+    // Row lock first, like costWebsiteOrder: the costing and a second void wait for this one.
+    const [row] = await tx.$queryRaw`SELECT id FROM orders WHERE id = ${orderId} FOR UPDATE`;
+    if (!row) throw new CheckoutError(404, "Order not found");
+    const order = await tx.order.findUnique({ where: { id: orderId }, select: { orderNo: true, status: true, voucherCode: true } });
+    if (!WEBSITE_SOLD_STATUSES.includes(order.status)) throw new CheckoutError(409, `Only paid orders can be voided; ${order.orderNo} is ${order.status.replace(/_/g, " ")}`);
+    const doc = await tx.document.findFirst({ where: { orderId, status: { not: "void" } }, select: { docNo: true } });
+    if (doc) throw new CheckoutError(409, `Void ${doc.docNo} on Quotations & Invoices first; it was made for this order`);
+
+    await tx.order.update({ where: { id: orderId }, data: { status: "voided", voidedAt: new Date() } });
+    if (restock) {
+      const items = await tx.orderItem.findMany({ where: { orderId, variantId: { not: null } }, orderBy: { variantId: "asc" } });
+      for (const item of items) {
+        const qty = item.qty ?? 0;
+        if (!qty) continue;
+        await tx.$executeRaw`UPDATE inventory SET available = available + ${qty} WHERE variant_id = ${item.variantId}`;
+        await logStockMovement(tx, { variantId: item.variantId, delta: qty, reason: "void", orderId, note: `Voided ${order.orderNo}` });
+      }
+    }
+    if (order.voucherCode) await tx.$executeRaw`UPDATE vouchers SET used_count = GREATEST(used_count - 1, 0) WHERE code = ${order.voucherCode}`;
+    await costSale(tx, "website", orderId, `Voided ${order.orderNo}`);
   }, STOCK_TX);
 }
 

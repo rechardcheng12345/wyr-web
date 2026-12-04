@@ -20,6 +20,10 @@ export function completeOrder(id) {
   return adminRequest(`/api/admin/orders/${id}/complete`, { method: "POST" });
 }
 
+export function voidOrder(id, restock) {
+  return adminRequest(`/api/admin/orders/${id}/void`, { method: "POST", body: { restock } });
+}
+
 export function exportPaidOrdersUrl(from, to) {
   const params = new URLSearchParams();
   if (from) params.set("from", from);

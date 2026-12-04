@@ -148,6 +148,13 @@ function StatusBanner({ order, returnedStatus, polling }) {
       </Banner>
     );
   }
+  if (order.status === "voided" || order.status === "refunded") {
+    return (
+      <Banner tone="error" icon={<XCircle className="size-7" />} title="This order was cancelled" testId="order-status-voided">
+        This order won&apos;t be shipped. If you have a question about it, please contact us.
+      </Banner>
+    );
+  }
   if (order.status !== "pending_payment" && order.status !== "cancelled") {
     return (
       <Banner tone="success" icon={<CheckCircle2 className="size-7" />} title="Thank you! Your order is confirmed." testId="order-status-paid">
@@ -205,7 +212,7 @@ function StatusBanner({ order, returnedStatus, polling }) {
 }
 
 function OrderTimeline({ order }) {
-  if (order.status === "cancelled" || order.status === "refunded") return null;
+  if (order.status === "cancelled" || order.status === "refunded" || order.status === "voided") return null;
   const paid = order.paidAt ?? (order.status !== "pending_payment" ? true : null);
   const shipped = order.shippedAt ?? (["shipped", "completed"].includes(order.status) ? true : null);
   const completed = order.completedAt ?? (order.status === "completed" ? true : null);
