@@ -1,4 +1,4 @@
-import { Ban, CheckCircle2, ChevronDown, FileDown, FileOutput, Loader2, Pencil, Plus, Printer, Search, Send, Trash2, Truck, Undo2, X } from "lucide-react";
+import { Ban, CheckCircle2, ChevronDown, Copy, FileDown, FileOutput, Loader2, Pencil, Plus, Printer, Search, Send, Trash2, Truck, Undo2, X } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import { Button } from "@/components/ui/button";
@@ -87,6 +87,26 @@ function copyFrom(doc, type) {
     otherAmount: type === "invoice" ? doc.otherAmount : 0,
     // A website order's invoice also has a Shipping line, which isn't something to deliver.
     lines: doc.lines.filter((l) => type !== "delivery_order" || doc.orderId == null || l.sku).map(({ id: _id, ...l }) => l),
+    fromLabel: `${DOC_TITLE[doc.type]} ${doc.docNo}`,
+  };
+}
+
+/**
+ * Form values for a new document of the same type with the same customer, lines and remarks, dated today.
+ * It stands alone: not tied to the original's source document or website order, unpaid, and without the
+ * customer's reference (usually their PO number, which belongs to the original).
+ */
+function cloneOf(doc) {
+  return {
+    type: doc.type,
+    clientId: doc.clientId,
+    billToName: doc.billToName,
+    billToAddress: doc.billToAddress,
+    attention: doc.attention,
+    otherLabel: doc.otherLabel,
+    otherAmount: doc.otherAmount,
+    notes: doc.notes,
+    lines: doc.lines.map(({ id: _id, ...l }) => l),
     fromLabel: `${DOC_TITLE[doc.type]} ${doc.docNo}`,
   };
 }
@@ -254,6 +274,7 @@ export function DocumentsPage() {
           downloading={downloading?.id === r.id}
           onEdit={() => setEditing(r)}
           onConvert={(to) => setEditing(copyFrom(r, to))}
+          onClone={() => setEditing(cloneOf(r))}
           onPaid={() => setPaying(r)}
           onConfirm={(action) => setConfirm({ action, doc: r })}
         />
@@ -366,7 +387,7 @@ export function DocumentsPage() {
   );
 }
 
-function RowActions({ doc, onPrint, onDownload, downloading, onEdit, onConvert, onPaid, onConfirm }) {
+function RowActions({ doc, onPrint, onDownload, downloading, onEdit, onClone, onConvert, onPaid, onConfirm }) {
   const isVoid = doc.status === "void";
   const editable = !isVoid && (doc.type !== "delivery_order" || doc.status === "draft");
   const icon = (label, Icon, onClick, className) => (
@@ -405,6 +426,7 @@ function RowActions({ doc, onPrint, onDownload, downloading, onEdit, onConvert, 
         {downloading ? <Loader2 className="animate-spin" /> : <FileDown />}
       </Button>
       {editable && icon("Edit", Pencil, onEdit)}
+      {doc.type === "invoice" && icon("Clone as a new invoice", Copy, onClone)}
       {!isVoid && doc.type === "invoice" && doc.paidAt && icon("Mark unpaid", Undo2, () => onConfirm("unpaid"))}
       {doc.status === "draft" && icon("Delete", Trash2, () => onConfirm("delete"), "text-red-600 hover:bg-red-50 hover:text-red-700")}
       {!isVoid && doc.status !== "draft" && icon("Void", Ban, () => onConfirm("void"), "text-red-600 hover:bg-red-50 hover:text-red-700")}
