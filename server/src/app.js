@@ -52,6 +52,11 @@ export function createApp() {
   });
   if (!(process.env.NODE_ENV === "dev" || process.env.NODE_ENV === "development")) app.use(redirectWww);
   app.use(cors({ origin: CORS_ORIGINS }));
+  // API JSON is never a search result, even where robots.txt lets crawlers fetch it to render pages.
+  app.use("/api", (_req, res, next) => {
+    res.set("X-Robots-Tag", "noindex");
+    next();
+  });
   // BigSeller sync (API key, larger bodies): mounted before the app-wide 100 kB JSON parser.
   app.use("/api/sync", syncRouter);
   app.use(express.json());
@@ -118,6 +123,8 @@ export function createApp() {
         res.set("X-Robots-Tag", "noindex, nofollow");
         next();
       });
+      // The raw app shell, without head tags, would be a second copy of the home page.
+      app.get("/index.html", (_req, res) => res.redirect(301, "/"));
       // index: false so "/" goes through renderPage and gets its head tags.
       app.use(
         express.static(CLIENT_DIST, {

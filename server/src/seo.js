@@ -63,6 +63,10 @@ const STATIC_PAGES = {
 const PRIVATE_PAGES = [/^\/cart$/, /^\/checkout(\/return)?$/, /^\/orders\/[^/]+$/, /^\/track$/, /^\/account(\/(login|register|orders))?$/];
 
 const ROBOTS_DISALLOW = ["/system", "/api/", "/cart", "/checkout", "/account", "/orders/", "/track"];
+// The public pages load their content from these while rendering, and Googlebot obeys robots.txt
+// for those requests too: blocked, every product page renders as an error (Search Console "Soft 404").
+// The longer Allow rule wins over "Disallow: /api/". The JSON itself carries X-Robots-Tag: noindex (app.js).
+const ROBOTS_ALLOW = ["/api/products", "/api/categories", "/api/site"];
 
 // Canonical origin: PUBLIC_BASE_URL in production (it is required for payments anyway).
 function siteOrigin(req) {
@@ -236,7 +240,7 @@ export function createSeo(clientDist) {
 
   function robots(req, res) {
     const origin = siteOrigin(req);
-    const lines = ["User-agent: *", "Allow: /", ...ROBOTS_DISALLOW.map((d) => `Disallow: ${d}`), "", `Sitemap: ${origin}/sitemap.xml`, ""];
+    const lines = ["User-agent: *", "Allow: /", ...ROBOTS_ALLOW.map((a) => `Allow: ${a}`), ...ROBOTS_DISALLOW.map((d) => `Disallow: ${d}`), "", `Sitemap: ${origin}/sitemap.xml`, ""];
     res.type("text/plain").set("Cache-Control", "public, max-age=3600").send(lines.join("\n"));
   }
 
