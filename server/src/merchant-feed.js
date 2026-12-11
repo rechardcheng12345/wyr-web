@@ -3,7 +3,7 @@
 // One item per variant, grouped by product. Variants that need a minimum quantity are
 // listed as a multipack of that size at the pack price, which is the least a buyer can pay.
 import { prisma } from "./db.js";
-import { googleDescription, variantOffer, variantUrl } from "./merchant.js";
+import { googleDescription, productBrand, variantOffer, variantUrl } from "./merchant.js";
 import { detailInclude, serializeDetail } from "./routes/products.js";
 
 const escapeXml = (s) =>
@@ -42,7 +42,7 @@ function itemXml(origin, raw, product, variant) {
     ["g:price", `${offer.packPrice.toFixed(2)} MYR`],
     ...(offer.packQty > 1 ? [["g:multipack", String(offer.packQty)]] : []),
     ["g:condition", "new"],
-    ...(raw.brand ? [["g:brand", raw.brand]] : []),
+    ["g:brand", productBrand(raw)],
     // No GTINs or manufacturer part numbers on file for these items.
     ["g:identifier_exists", "no"],
     ...(product.category?.name ? [["g:product_type", product.category.name]] : []),

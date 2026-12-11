@@ -5,7 +5,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { prisma } from "./db.js";
-import { BUSINESS_NAME, businessJsonLd, googleDescription, shippingDetailsJsonLd, variantOffer, variantUrl, websiteJsonLd } from "./merchant.js";
+import { BUSINESS_NAME, businessJsonLd, googleDescription, productBrand, returnPolicyJsonLd, shippingDetailsJsonLd, variantOffer, variantUrl, websiteJsonLd } from "./merchant.js";
 import { detailInclude, serializeDetail } from "./routes/products.js";
 import { getSetting } from "./settings.js";
 
@@ -111,6 +111,7 @@ function productJsonLd(product, raw, origin, url) {
         availability: `https://schema.org/${o.inStock ? "InStock" : "OutOfStock"}`,
         itemCondition: "https://schema.org/NewCondition",
         shippingDetails: shippingDetailsJsonLd(Math.round(o.packPrice * 100)),
+        hasMerchantReturnPolicy: returnPolicyJsonLd(),
         seller,
       },
     ];
@@ -122,7 +123,7 @@ function productJsonLd(product, raw, origin, url) {
     description: truncate(googleDescription(product.description) || product.name, 5000),
     image: product.images.map((i) => absolute(origin, i.url)).slice(0, 10),
     sku: product.parentSku ?? product.variants[0]?.sku,
-    ...(raw.brand && { brand: { "@type": "Brand", name: raw.brand } }),
+    brand: { "@type": "Brand", name: productBrand(raw) },
     ...(raw.model && { model: raw.model }),
     ...(product.category?.name && { category: product.category.name }),
     url,

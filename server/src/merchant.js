@@ -6,6 +6,14 @@ import { shippingSummary } from "./shipping.js";
 
 export const BUSINESS_NAME = "WYR Technology";
 
+/**
+ * The brand Google is told: the product's own, else the store's name. Google accepts the store
+ * name for generic and private-label goods, which is what the unbranded items are.
+ */
+export function productBrand(raw) {
+  return raw.brand?.trim() || BUSINESS_NAME;
+}
+
 // East Malaysia postcodes (Labuan 87, Sabah 88-91, Sarawak 93-98); everything else ships at the West rate.
 const EAST_POSTCODES = [
   { postalCodeBegin: "87000", postalCodeEnd: "87999" },
@@ -93,6 +101,22 @@ export function storeInfo() {
   };
 }
 
+/**
+ * schema.org MerchantReturnPolicy, on every Offer and on the store. Owner's choice (2026-12-12):
+ * a finite window of return_days with free return shipping, by mail. Google's markup can't say
+ * "defective, damaged or wrong items only"; the Returns page states that.
+ */
+export function returnPolicyJsonLd() {
+  return {
+    "@type": "MerchantReturnPolicy",
+    applicableCountry: "MY",
+    returnPolicyCategory: "https://schema.org/MerchantReturnFiniteReturnWindow",
+    merchantReturnDays: getSetting("return_days"),
+    returnMethod: "https://schema.org/ReturnByMail",
+    returnFees: "https://schema.org/FreeReturn",
+  };
+}
+
 const WORKING_DAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday"].map((d) => `https://schema.org/${d}`);
 const days = ([minValue, maxValue]) => ({ "@type": "QuantitativeValue", minValue, maxValue, unitCode: "DAY" });
 
@@ -149,6 +173,7 @@ export function businessJsonLd(origin) {
     ...(business.email && { email: business.email }),
     areaServed: { "@type": "Country", name: "Malaysia" },
     currenciesAccepted: "MYR",
+    hasMerchantReturnPolicy: returnPolicyJsonLd(),
     ...(whatsapp && {
       contactPoint: { "@type": "ContactPoint", contactType: "customer service", telephone: `+${whatsapp}`, areaServed: "MY" },
     }),
