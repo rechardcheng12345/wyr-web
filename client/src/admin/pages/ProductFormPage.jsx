@@ -186,6 +186,7 @@ export function ProductFormPage() {
     setFormError("");
     try {
       const saved = await saveProduct(toServer(form));
+      window.dispatchEvent(new Event("admin:products-changed"));
       navigate("/system/products", { state: { notice: `${isNew ? "Added" : "Saved"} "${saved.name}".` } });
     } catch (err) {
       setErrors(err.body?.fields ?? {});
@@ -229,6 +230,7 @@ export function ProductFormPage() {
           {formError}
         </p>
       )}
+      {form.needsSetup && <SetupNotice form={form} />}
 
       <div className="grid gap-6 lg:grid-cols-3">
         <div className="flex flex-col gap-6 lg:col-span-2">
@@ -636,4 +638,24 @@ function ImageThumb({ url }) {
     );
   }
   return <img src={url} alt="" referrerPolicy="no-referrer" onError={() => setBroken(true)} className="size-12 shrink-0 rounded-md border object-cover" />;
+}
+
+// Shown on a product that came in from BigSeller (server/src/product-sync.js) and isn't set up yet.
+function SetupNotice({ form }) {
+  const unpriced = form.variants.filter((v) => v.price === "").map((v) => v.sku).filter(Boolean);
+  return (
+    <div role="status" className="mb-4 rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900">
+      <p className="font-semibold">New from BigSeller</p>
+      {form.isActive ? (
+        <p>
+          {unpriced.length > 0 ? `${unpriced.join(", ")} came in from BigSeller without a price, so shoppers can't buy ${unpriced.length === 1 ? "it" : "them"} yet. Add the price and save.` : "Save to finish setting it up."}
+        </p>
+      ) : (
+        <p>
+          Shoppers can't see this product yet. Add the website price, category, photos and description, then turn on “Show on shop” and save. You can save it hidden as often as you like while
+          you work on it; the price is only needed to show it on the shop.
+        </p>
+      )}
+    </div>
+  );
 }

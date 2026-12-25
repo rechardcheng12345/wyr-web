@@ -2,15 +2,13 @@ import { Router } from "express";
 import { requireAdmin } from "../auth.js";
 import { cleanTitle } from "../display-name.js";
 import { prisma } from "../db.js";
-import { DIMENSIONS, INFO_FIELDS, parseCm, parseFaqs, parseInfo, parseVideos } from "../product-info.js";
+import { DIMENSIONS, INFO_FIELDS, MAX_IMAGES, MAX_VARIANTS, parseCm, parseFaqs, parseInfo, parseVideos, slugify } from "../product-info.js";
 import { clearSoldCache } from "../sold.js";
 import { logStockMovement } from "../stock.js";
 
 export const adminProductsRouter = Router();
 adminProductsRouter.use(requireAdmin);
 
-const MAX_IMAGES = 20;
-const MAX_VARIANTS = 50;
 const PLATFORMS = ["shopee", "lazada"];
 const PRODUCT_TYPES = ["physical", "digital"];
 
@@ -23,16 +21,6 @@ class ValidationError extends Error {
 }
 
 const toNumber = (d) => (d == null ? null : d.toNumber());
-
-function slugify(text) {
-  return text
-    .toLowerCase()
-    .normalize("NFKD")
-    .replace(/[̀-ͯ]/g, "")
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "")
-    .slice(0, 200);
-}
 
 function str(value, max) {
   return typeof value === "string" ? value.trim().slice(0, max) : "";
@@ -88,6 +76,8 @@ function parseInput(body) {
     if (!isUrl(u)) fields[`images.${i}`] = "Not a valid link (https://… or /images/…)";
   });
 
+  // A product hidden from the shop may wait without a price (e.g. one that came in from BigSeller).
+  const isActive = body?.isActive !== false;
   const rawVariants = Array.isArray(body?.variants) ? body.variants : [];
   if (rawVariants.length === 0) fields.variants = "Add at least one variant";
   if (rawVariants.length > MAX_VARIANTS) fields.variants = `At most ${MAX_VARIANTS} variants`;
@@ -95,7 +85,7 @@ function parseInput(body) {
     const sku = str(v?.sku, 80);
     if (!sku) fields[`variants.${i}.sku`] = "Required";
     const price = optionalMoney(v?.price, `variants.${i}.price`, fields);
-    if (price == null && !fields[`variants.${i}.price`]) fields[`variants.${i}.price`] = "Required";
+    if (price == null && isActive && !fields[`variants.${i}.price`]) fields[`variants.${i}.price`] = "Required to show on the shop";
     const specialPrice = optionalMoney(v?.specialPrice, `variants.${i}.specialPrice`, fields);
     if (price != null && specialPrice != null && specialPrice >= price) fields[`variants.${i}.specialPrice`] = "Must be lower than the price";
     return {
@@ -148,7 +138,7 @@ function parseInput(body) {
       categoryId,
       parentSku: str(body?.parentSku, 80) || null,
       description: typeof body?.description === "string" ? body.description.trim().slice(0, 60_000) || null : null,
-      isActive: body?.isActive !== false,
+      isActive,
       showOnGoogle: body?.showOnGoogle !== false,
       ...(productType ? { productType } : {}),
       ...info,
@@ -261,6 +251,10 @@ function serializeRow(p) {
     maxPrice: prices.length ? Math.max(...prices) : null,
     stock: p.variants.reduce((s, v) => s + (v.inventory?.available ?? 0), 0),
     createdAt: p.createdAt,
+    // Waiting in "New from BigSeller" (src/product-sync.js), with the SKUs that still have no price.
+    needsSetup: p.needsSetup,
+    skus: p.variants.map((v) => v.sku),
+    unpricedSkus: p.variants.filter((v) => v.price == null).map((v) => v.sku),
   };
 }
 
@@ -276,6 +270,7 @@ function serializeForEdit(p) {
     parentSku: p.parentSku ?? "",
     description: p.description ?? "",
     isActive: p.isActive !== false,
+    needsSetup: p.needsSetup,
     soldBase: p.soldBase ?? 0,
     showOnGoogle: p.showOnGoogle,
     productType: p.productType,
@@ -333,6 +328,11 @@ adminProductsRouter.get("/", async (_req, res) => {
   res.json(products.map(serializeRow));
 });
 
+// How many products from BigSeller still wait to be set up, for the menu badge.
+adminProductsRouter.get("/setup-count", async (_req, res) => {
+  res.json({ count: await prisma.product.count({ where: { needsSetup: true } }) });
+});
+
 adminProductsRouter.get("/:id", async (req, res) => {
   const id = Number(req.params.id);
   const product = Number.isInteger(id) ? await prisma.product.findUnique({ where: { id }, include: editInclude }) : null;
@@ -383,12 +383,26 @@ adminProductsRouter.put("/:id", async (req, res, next) => {
       }
       await deleteVariants(tx, removed.map((v) => v.id));
 
-      await tx.product.update({ where: { id }, data: input.product });
+      // Going on sale ends the wait in "New from BigSeller"; saved while still hidden, it stays there.
+      await tx.product.update({ where: { id }, data: { ...input.product, ...(input.product.isActive ? { needsSetup: false } : {}) } });
       await writeChildren(tx, id, input, existingIds);
     }, TX_OPTIONS);
     const product = await prisma.product.findUnique({ where: { id }, include: editInclude });
     clearSoldCache();
     res.json(serializeForEdit(product));
+  } catch (err) {
+    if (!sendError(res, err)) next(err);
+  }
+});
+
+// Takes a product out of "New from BigSeller" without putting it on sale: it stays as it is (hidden, if it
+// was), so its SKU keeps working for stock, purchases and marketplace orders.
+adminProductsRouter.post("/:id/setup-done", async (req, res, next) => {
+  const id = Number(req.params.id);
+  try {
+    const { count } = Number.isInteger(id) ? await prisma.product.updateMany({ where: { id }, data: { needsSetup: false } }) : { count: 0 };
+    if (!count) throw new ValidationError("Product not found", {}, 404);
+    res.json({ ok: true });
   } catch (err) {
     if (!sendError(res, err)) next(err);
   }

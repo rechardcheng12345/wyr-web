@@ -4,6 +4,7 @@ import { safeEqual } from "../auth.js";
 import { costSale } from "../costing.js";
 import { prisma } from "../db.js";
 import { RateError, changeRates, rateOverview } from "../fee-rates.js";
+import { MAX_SYNC_PRODUCTS, productSyncStatus, syncProducts } from "../product-sync.js";
 import { createLimiter } from "../rate-limit.js";
 import { MARKETPLACE_SOLD_STATUSES, clearSoldCache } from "../sold.js";
 import { logStockMovement } from "../stock.js";
@@ -18,7 +19,9 @@ import { alertOversold, oversoldRows } from "../sync-health.js";
 //                          Once an income report has set an order's fees (fees_source "report"), pushes
 //                          leave its fees, payout and payout date alone.
 //   POST /api/sync/stock   a stock count: sets each SKU's on-hand qty to the number sent.
-// Both take ?dryRun=1 to see what would change without saving anything. Authenticated with the
+//   POST /api/sync/products  BigSeller's SKU list: a SKU the site doesn't have is created as a hidden
+//                          product for the owner to set up; known SKUs are never changed (src/product-sync.js).
+// All take ?dryRun=1 to see what would change without saving anything. Authenticated with the
 // SYNC_API_KEY env var, sent as "Authorization: Bearer <key>" or "X-API-Key: <key>".
 
 export const syncRouter = Router();
@@ -448,7 +451,7 @@ const SYNC_PLATFORMS = ["shopee", "lazada", "tiktok"];
  */
 syncRouter.get("/status", async (_req, res, next) => {
   try {
-    const [lastRuns, saved, notFinal, unmatched, stock, rates] = await Promise.all([
+    const [lastRuns, saved, notFinal, unmatched, stock, rates, products] = await Promise.all([
       Promise.all(SYNC_PLATFORMS.map((platform) => prisma.syncRun.findFirst({ where: { platform }, orderBy: { id: "desc" } }))),
       prisma.marketplaceOrder.groupBy({ by: ["platform", "status"], _count: { _all: true } }),
       prisma.marketplaceOrder.groupBy({
@@ -463,11 +466,15 @@ syncRouter.get("/status", async (_req, res, next) => {
         GROUP BY o.platform, i.sku ORDER BY orders DESC`,
       prisma.inventory.aggregate({ _max: { syncedAt: true } }),
       rateOverview(),
+      productSyncStatus(),
     ]);
     const lastFailedRun = await prisma.syncRun.findFirst({ where: { platform: null }, orderBy: { id: "desc" } });
     res.json({
       serverTime: new Date(),
       lastStockSyncAt: stock._max.syncedAt ?? null,
+      // The last saved POST /products, and how many products it created still wait to be set up.
+      lastProductSyncAt: products.lastProductSyncAt,
+      productsToSetUp: products.productsToSetUp,
       // When estimate fee rates last changed (any platform); per platform under feeRates.
       feeRatesChangedAt: rates.lastChangedAt,
       platforms: SYNC_PLATFORMS.map((platform, i) => {
@@ -745,6 +752,28 @@ syncRouter.post("/stock", async (req, res, next) => {
       summary: { updated: count("updated"), unchanged: count("unchanged"), unmatched: count("unmatched"), failed: count("error") },
       items: rows.map(({ index, sku, result, before, after, delta, locked, error }) => ({ index, sku, result, ...(error ? { error } : { before, after, delta, locked }) })),
     });
+  } catch (err) {
+    next(err);
+  }
+});
+
+/**
+ * POST /products: BigSeller's SKU list, { "products": [ { sku, name, variation?, parentSku?, productName?,
+ * weightG?, lengthCm?, widthCm?, heightCm?, imageUrl? } ] }. Creates what the site doesn't have (hidden, no price,
+ * stock 0) and leaves every known SKU alone; see src/product-sync.js.
+ */
+syncRouter.post("/products", async (req, res, next) => {
+  try {
+    const list = req.body?.products;
+    if (!Array.isArray(list) || list.length === 0) {
+      res.status(400).json({ error: 'Send { "products": [ { "sku": "...", "name": "..." } ] }' });
+      return;
+    }
+    if (list.length > MAX_SYNC_PRODUCTS) {
+      res.status(400).json({ error: `At most ${MAX_SYNC_PRODUCTS} SKUs per request; send the rest in another request` });
+      return;
+    }
+    res.json(await syncProducts(list, { apply: !isDryRun(req) }));
   } catch (err) {
     next(err);
   }

@@ -50,6 +50,9 @@ model Product {
   isActive            Boolean?             @default(true) @map("is_active")
   // Off = still sold on the site, but left out of the Google feed and product structured data.
   showOnGoogle        Boolean              @default(true) @map("show_on_google")
+  // Set by POST /api/sync/products (src/product-sync.js) when BigSeller sends a SKU the site doesn't have:
+  // the product waits in Products › New from BigSeller until it goes on sale or the owner dismisses it.
+  needsSetup          Boolean              @default(false) @map("needs_setup")
   createdAt           DateTime?            @default(now()) @map("created_at") @db.Timestamp(0)
   soldBase            Int                  @default(0) @map("sold_base")
   // Product information master, the source AI reads from to write marketplace listings.
