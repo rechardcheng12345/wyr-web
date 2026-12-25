@@ -17,6 +17,19 @@ export const INFO_FIELDS = [
 export const DIMENSIONS = ["lengthCm", "widthCm", "heightCm"];
 export const MAX_FAQS = 50;
 export const MAX_VIDEOS = 10;
+export const MAX_IMAGES = 20;
+export const MAX_VARIANTS = 50;
+
+/** The product's page URL part: lower-case letters, digits and hyphens, at most 200 characters. */
+export function slugify(text) {
+  return text
+    .toLowerCase()
+    .normalize("NFKD")
+    .replace(/[\u0300-\u036f]/g, "")
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 200);
+}
 
 /** Trimmed text with Windows line endings normalised; "" becomes null. Too long is an error, not a silent cut. */
 export function infoText(value, max, field, fields) {

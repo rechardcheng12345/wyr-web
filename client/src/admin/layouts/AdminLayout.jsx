@@ -6,9 +6,10 @@ import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { useAuth } from "../hooks/useAuth";
 import { getOrderCounts } from "../services/ordersService";
+import { getSetupCount } from "../services/productsService";
 
 const NAV = [
-  { to: "/system/products", label: "Products", icon: Boxes },
+  { to: "/system/products", label: "Products", icon: Boxes, badge: "products_setup" },
   { to: "/system/inventory", label: "Inventory", icon: Package },
   { to: "/system/purchasing", label: "Purchasing", icon: ShoppingCart },
   { to: "/system/costing", label: "Costing Calculation", icon: Calculator },
@@ -33,13 +34,19 @@ export function AdminLayout() {
   useEffect(() => setMenuOpen(false), [location.pathname]);
 
   useEffect(() => {
-    const refresh = () => getOrderCounts().then(setCounts).catch(() => {});
+    const refresh = () => {
+      getOrderCounts().then((c) => setCounts((prev) => ({ ...prev, ...c }))).catch(() => {});
+      // Products that came in from BigSeller and still wait to be set up.
+      getSetupCount().then(({ count }) => setCounts((prev) => ({ ...prev, products_setup: count }))).catch(() => {});
+    };
     refresh();
     const timer = setInterval(refresh, 60_000);
     window.addEventListener("admin:orders-changed", refresh);
+    window.addEventListener("admin:products-changed", refresh);
     return () => {
       clearInterval(timer);
       window.removeEventListener("admin:orders-changed", refresh);
+      window.removeEventListener("admin:products-changed", refresh);
     };
   }, []);
 

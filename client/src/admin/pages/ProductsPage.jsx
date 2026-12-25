@@ -8,7 +8,7 @@ import { Select } from "../components/FormField";
 import { Modal } from "../components/Modal";
 import { PageHeader } from "../components/PageHeader";
 import { formatNumber, formatRM } from "../format";
-import { deleteProduct, downloadInfoSheet, importInfoSheet, listCategories, listProducts } from "../services/productsService";
+import { deleteProduct, dismissSetup, downloadInfoSheet, importInfoSheet, listCategories, listProducts } from "../services/productsService";
 
 export function ProductsPage() {
   const navigate = useNavigate();
@@ -56,13 +56,15 @@ export function ProductsPage() {
     const q = search.trim().toLowerCase();
     return products.filter(
       (p) =>
-        (!q || p.name.toLowerCase().includes(q) || p.slug?.toLowerCase().includes(q)) &&
+        (!q || p.name.toLowerCase().includes(q) || p.slug?.toLowerCase().includes(q) || p.skus.some((sku) => sku.toLowerCase().includes(q))) &&
         (!categoryId || String(p.category?.id) === categoryId) &&
-        (!status || (status === "active" ? p.isActive : !p.isActive)),
+        (!status || (status === "new" ? p.needsSetup : status === "active" ? p.isActive : !p.isActive)),
     );
   }, [products, search, categoryId, status]);
 
   const hiddenCount = products.filter((p) => !p.isActive).length;
+  // Came in from BigSeller (POST /api/sync/products) and not set up for the website yet.
+  const waiting = products.filter((p) => p.needsSetup);
 
   const columns = [
     {
@@ -110,9 +112,12 @@ export function ProductsPage() {
       key: "status",
       header: "Status",
       render: (p) => (
-        <span className={p.isActive ? "rounded-md bg-emerald-50 px-2 py-0.5 text-xs font-medium whitespace-nowrap text-emerald-700" : "rounded-md bg-slate-100 px-2 py-0.5 text-xs font-medium whitespace-nowrap text-slate-600"}>
-          {p.isActive ? "On sale" : "Hidden"}
-        </span>
+        <>
+          <span className={p.isActive ? "rounded-md bg-emerald-50 px-2 py-0.5 text-xs font-medium whitespace-nowrap text-emerald-700" : "rounded-md bg-slate-100 px-2 py-0.5 text-xs font-medium whitespace-nowrap text-slate-600"}>
+            {p.isActive ? "On sale" : "Hidden"}
+          </span>
+          {p.needsSetup && <span className="mt-1 block w-fit rounded-md bg-amber-50 px-2 py-0.5 text-xs font-medium whitespace-nowrap text-amber-800">New from BigSeller</span>}
+        </>
       ),
     },
     {
@@ -194,10 +199,21 @@ export function ProductsPage() {
       )}
       {loadError && <p className="text-destructive mb-4 rounded-md bg-red-50 px-3 py-2 text-sm">Could not load products: {loadError}</p>}
 
+      {waiting.length > 0 && (
+        <NewFromBigSeller
+          products={waiting}
+          onDismissed={(p) => {
+            setProducts((prev) => prev.map((x) => (x.id === p.id ? { ...x, needsSetup: false } : x)));
+            setNotice(p.isActive ? `Dismissed "${p.name}".` : `"${p.name}" stays hidden from the shop.`);
+            window.dispatchEvent(new Event("admin:products-changed"));
+          }}
+        />
+      )}
+
       <div className="mb-4 flex flex-col gap-3 sm:flex-row sm:items-center">
         <div className="relative sm:max-w-xs sm:flex-1">
           <Search className="text-muted-foreground absolute top-1/2 left-3 size-4 -translate-y-1/2" />
-          <Input placeholder="Search products" value={search} onChange={(e) => setSearch(e.target.value)} className="bg-white pl-9" />
+          <Input placeholder="Search name or SKU" value={search} onChange={(e) => setSearch(e.target.value)} className="bg-white pl-9" />
         </div>
         <Select value={categoryId} onChange={(e) => setCategoryId(e.target.value)} className="bg-white sm:w-56">
           <option value="">All categories</option>
@@ -211,6 +227,7 @@ export function ProductsPage() {
           <option value="">Any status</option>
           <option value="active">On sale</option>
           <option value="hidden">Hidden</option>
+          <option value="new">New from BigSeller</option>
         </Select>
       </div>
 
@@ -235,10 +252,96 @@ export function ProductsPage() {
             setProducts((prev) => prev.filter((p) => p.id !== toDelete.id));
             setNotice(`Deleted "${toDelete.name}".`);
             setToDelete(null);
+            window.dispatchEvent(new Event("admin:products-changed"));
           }}
         />
       )}
     </>
+  );
+}
+
+const SETUP_PREVIEW = 8;
+
+// Products the BigSeller sync created (server/src/product-sync.js): hidden and without a price until set up.
+function NewFromBigSeller({ products, onDismissed }) {
+  const [showAll, setShowAll] = useState(false);
+  const [busyId, setBusyId] = useState(null);
+  const [error, setError] = useState("");
+  const shown = showAll ? products : products.slice(0, SETUP_PREVIEW);
+
+  async function onDismiss(p) {
+    setBusyId(p.id);
+    setError("");
+    try {
+      await dismissSetup(p.id);
+      onDismissed(p);
+    } catch (err) {
+      setError(`${p.name}: ${err.message}`);
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  return (
+    <section aria-labelledby="new-from-bigseller" className="mb-6 rounded-lg border border-amber-200 bg-amber-50/60 p-4">
+      <h2 id="new-from-bigseller" className="font-semibold">
+        New from BigSeller ({products.length})
+      </h2>
+      <p className="text-muted-foreground mt-1 text-sm">
+        These SKUs were keyed into BigSeller and the website didn't have them. Shoppers can't see or buy them until you add the website price and turn on “Show on shop”.
+      </p>
+      {error && <p className="text-destructive mt-2 rounded-md bg-red-50 px-3 py-2 text-sm">{error}</p>}
+      <ul className="mt-3 divide-y rounded-md border bg-white">
+        {shown.map((p) => (
+          <li key={p.id} className="flex flex-col gap-3 p-3 sm:flex-row sm:items-center">
+            {p.image ? (
+              <img src={p.image} alt="" referrerPolicy="no-referrer" className="size-12 shrink-0 rounded-md border object-cover" />
+            ) : (
+              <div className="bg-muted text-muted-foreground grid size-12 shrink-0 place-items-center rounded-md">
+                <ImageOff className="size-4" />
+              </div>
+            )}
+            <div className="min-w-0 flex-1">
+              <Link to={`/system/products/${p.id}`} className="line-clamp-2 text-sm font-medium hover:underline">
+                {p.name}
+              </Link>
+              <p className="text-muted-foreground truncate text-xs" title={p.skus.join(", ")}>
+                SKU {p.skus.join(", ")}
+              </p>
+              <p className="text-xs text-amber-800">
+                {p.isActive
+                  ? p.unpricedSkus.length > 0
+                    ? `On sale, but ${p.unpricedSkus.join(", ")} ${p.unpricedSkus.length === 1 ? "is a new option" : "are new options"} without a price`
+                    : "On sale"
+                  : p.unpricedSkus.length > 0
+                    ? "Hidden from the shop · no price yet"
+                    : "Hidden from the shop"}
+              </p>
+            </div>
+            <div className="flex shrink-0 gap-2">
+              <Button size="sm" asChild>
+                <Link to={`/system/products/${p.id}`}>Set up</Link>
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={busyId === p.id}
+                onClick={() => onDismiss(p)}
+                title={p.isActive ? "Takes it off this list. Nothing else changes." : "Keeps it hidden and takes it off this list. Its SKU still works for stock, purchases and marketplace orders."}
+              >
+                {busyId === p.id && <Loader2 className="animate-spin" />}
+                {p.isActive ? "Dismiss" : "Not for the website"}
+              </Button>
+            </div>
+          </li>
+        ))}
+      </ul>
+      {products.length > SETUP_PREVIEW && (
+        <Button variant="ghost" size="sm" className="mt-2" onClick={() => setShowAll((v) => !v)}>
+          {showAll ? "Show fewer" : `Show all ${products.length}`}
+        </Button>
+      )}
+    </section>
   );
 }
 

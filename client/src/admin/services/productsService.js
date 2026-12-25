@@ -18,6 +18,16 @@ export function deleteProduct(id) {
   return adminRequest(`/api/admin/products/${id}`, { method: "DELETE" });
 }
 
+/** How many products that came in from BigSeller still wait to be set up. Resolves to { count }. */
+export function getSetupCount() {
+  return adminRequest("/api/admin/products/setup-count");
+}
+
+/** Takes a product out of "New from BigSeller" without putting it on sale. */
+export function dismissSetup(id) {
+  return adminRequest(`/api/admin/products/${id}/setup-done`, { method: "POST" });
+}
+
 export function listCategories() {
   return adminRequest("/api/categories");
 }
