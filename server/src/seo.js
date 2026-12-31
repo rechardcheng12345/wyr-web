@@ -1,13 +1,17 @@
 // Search-engine support for the production SPA: robots.txt, sitemap.xml, a www -> apex
 // redirect, and per-URL <head> tags (title, description, canonical, Open Graph, Product
-// JSON-LD) injected into client/dist/index.html so crawlers that don't run JavaScript
-// still see the right page. Unknown URLs and products get a real 404 status.
+// JSON-LD) injected into client/dist/index.html, with the page's content server-rendered into it
+// (ssr.js), so crawlers that don't run JavaScript still see the right page. Unknown URLs and
+// products get a real 404 status. /llms.txt is a plain guide to the shop for AI assistants.
 import fs from "node:fs";
 import path from "node:path";
 import { prisma } from "./db.js";
 import { BUSINESS_NAME, businessJsonLd, googleDescription, productBrand, returnPolicyJsonLd, shippingDetailsJsonLd, variantOffer, variantUrl, websiteJsonLd } from "./merchant.js";
-import { detailInclude, serializeDetail } from "./routes/products.js";
+import { findProductDetail } from "./routes/products.js";
+import { displayNameOf } from "./display-name.js";
 import { getSetting } from "./settings.js";
+import { siteInfo } from "./site-info.js";
+import { renderApp } from "./ssr.js";
 
 /** Google Analytics tag for public pages. GA's enhanced measurement counts SPA route changes itself. */
 function analyticsTag(reqPath) {
@@ -30,11 +34,11 @@ const STATIC_PAGES = {
     description: "Browse NFC stickers, NTAG213/215/216 tags, RFID and DESFire cards, readers and tap-to-review standees. Ready stock in Malaysia, ships from Kuala Lumpur.",
   },
   "/about": {
-    title: "About us · WYR Technology",
+    title: "About us: NFC & RFID supplier in KL · WYR Technology",
     description: "WYR Technology makes NFC and RFID easy to buy in Malaysia: genuine chips, ready stock in Kuala Lumpur and help choosing the right tag.",
   },
   "/contact": {
-    title: "Contact us · WYR Technology",
+    title: "Contact us: WhatsApp, phone & email · WYR Technology",
     description: "Questions about NFC tags, RFID cards or bulk orders? Contact WYR Technology by WhatsApp or email.",
   },
   "/shipping": {
@@ -84,6 +88,34 @@ function truncate(text, max = 160) {
   return t.length <= max ? t : `${t.slice(0, max - 3).replace(/\s+\S*$/, "")}…`;
 }
 
+const TITLE_MAX = 60;
+const TITLE_MIN = 30;
+
+// Mirrors productTitle(), listTitle() and listDescription() in client/src/lib/titles.js.
+function productTitle(name, category) {
+  const full = `${name} · ${SITE_NAME}`;
+  if (full.length < TITLE_MIN && category) return `${name} · ${category} · ${SITE_NAME}`;
+  if (full.length <= TITLE_MAX) return full;
+  if (name.length <= TITLE_MAX) return name;
+  return name
+    .slice(0, TITLE_MAX + 1)
+    .replace(/\s+\S*$/, "")
+    .replace(/(?:\s+(?:and|with|for|&|\+)|[\s,–-])+$/i, "");
+}
+
+function listTitle(category, page) {
+  if (page > 1) return `${category ?? "NFC tags, RFID cards & readers"} · Page ${page} · ${SITE_NAME}`;
+  return category ? `${category} in Malaysia · ${SITE_NAME}` : STATIC_PAGES["/products"].title;
+}
+
+function listDescription(category, page) {
+  if (category) return `${page > 1 ? `Page ${page}: shop` : "Shop"} ${category} at WYR Technology. Ready stock in Malaysia, ships from Kuala Lumpur.`;
+  if (page > 1) return `Page ${page} of our NFC tags, RFID cards, readers and tap-to-review standees. Ready stock in Malaysia, ships from Kuala Lumpur.`;
+  return STATIC_PAGES["/products"].description;
+}
+
+const LIST_PAGE_SIZE = 24; // PAGE_SIZE in client/src/lib/queries.js
+
 // Mirrors metaDescription() in client/src/pages/ProductDetailPage.jsx.
 function productDescription(product, name) {
   const price = product.minPrice != null ? ` from RM${product.minPrice.toFixed(2)}` : "";
@@ -131,10 +163,14 @@ function productJsonLd(product, raw, origin, url) {
   };
 }
 
-function breadcrumbJsonLd(product, origin, url) {
+function productBreadcrumb(product, origin, url) {
   const items = [{ name: "Products", item: `${origin}/products` }];
   if (product.category?.slug) items.push({ name: product.category.name, item: `${origin}/products?category=${encodeURIComponent(product.category.slug)}` });
   items.push({ name: product.displayName ?? product.name, item: url });
+  return breadcrumbJsonLd(items);
+}
+
+function breadcrumbJsonLd(items) {
   return {
     "@context": "https://schema.org",
     "@type": "BreadcrumbList",
@@ -148,17 +184,28 @@ async function pageMeta(req, origin) {
 
   if (p === "/products" || STATIC_PAGES[p]) {
     const meta = { status: 200, ...STATIC_PAGES[p], canonical: `${origin}${p === "/" ? "/" : p}`, type: "website", jsonLd: [] };
+    const home = { name: "Home", item: `${origin}/` };
     if (p === "/") meta.jsonLd.push(businessJsonLd(origin), websiteJsonLd(origin));
     if (p === "/about" || p === "/contact") meta.jsonLd.push(businessJsonLd(origin));
-    // Category listings are their own pages; searches and page numbers fold into /products.
-    const category = typeof req.query.category === "string" ? req.query.category.trim() : "";
-    if (p === "/products" && category) {
-      const cat = await prisma.category.findUnique({ where: { slug: category }, select: { name: true, slug: true } });
-      if (cat?.name) {
-        meta.title = `${cat.name} · WYR Technology`;
-        meta.description = `Shop ${cat.name} at WYR Technology. Ready stock in Malaysia, ships from Kuala Lumpur.`;
-        meta.canonical = `${origin}/products?category=${encodeURIComponent(cat.slug)}`;
+    if (p === "/products") {
+      // Category listings and their further pages are their own pages; searches and sorted lists fold into /products.
+      const text = (v) => (typeof v === "string" ? v.trim() : "");
+      const slug = text(req.query.category);
+      const cat = slug ? await prisma.category.findUnique({ where: { slug }, select: { id: true, name: true, slug: true } }) : null;
+      const category = cat?.name ? cat : null;
+      const plainList = !text(req.query.q) && !text(req.query.sort) && Boolean(category) === Boolean(slug);
+      let page = plainList ? Math.max(1, Number.parseInt(text(req.query.page), 10) || 1) : 1;
+      if (page > 1) {
+        const total = await prisma.product.count({ where: { isActive: true, ...(category && { categoryId: category.id }) } });
+        if (page > Math.ceil(total / LIST_PAGE_SIZE)) page = 1;
       }
+      const params = new URLSearchParams({ ...(category && { category: category.slug }), ...(page > 1 && { page: String(page) }) }).toString();
+      meta.title = listTitle(category?.name, page);
+      meta.description = listDescription(category?.name, page);
+      meta.canonical = `${origin}/products${params && `?${params}`}`;
+      meta.jsonLd.push(breadcrumbJsonLd([home, { name: "Products", item: `${origin}/products` }, ...(category ? [{ name: category.name, item: `${origin}/products?category=${encodeURIComponent(category.slug)}` }] : [])]));
+    } else if (p !== "/") {
+      meta.jsonLd.push(breadcrumbJsonLd([home, { name: STATIC_PAGES[p].title.replace(/(?::.*)? · WYR Technology$/, ""), item: meta.canonical }]));
     }
     return meta;
   }
@@ -166,20 +213,21 @@ async function pageMeta(req, origin) {
   const productMatch = p.match(/^\/products\/([^/]+)$/);
   if (productMatch) {
     const slug = decodeURIComponent(productMatch[1]);
-    const raw = await prisma.product.findFirst({ where: { slug, isActive: true }, include: detailInclude });
-    if (!raw) return notFound();
-    const product = serializeDetail(raw);
+    const found = await findProductDetail(slug);
+    if (!found) return notFound();
+    const { raw, product } = found;
     const name = product.displayName ?? product.name;
     const url = `${origin}/products/${encodeURIComponent(raw.slug)}`;
     return {
       status: 200,
-      title: `${name} · WYR Technology`,
+      product,
+      title: productTitle(name, product.category?.name),
       description: productDescription(product, name),
       canonical: url,
       type: "product",
       image: product.images[0]?.url,
       // Products kept off Google get no Product markup either, so Google can't list them from the page.
-      jsonLd: [...(raw.showOnGoogle ? [productJsonLd(product, raw, origin, url)] : []), breadcrumbJsonLd(product, origin, url)],
+      jsonLd: [...(raw.showOnGoogle ? [productJsonLd(product, raw, origin, url)] : []), productBreadcrumb(product, origin, url)],
     };
   }
 
@@ -241,20 +289,27 @@ export function createSeo(clientDist) {
 
   function robots(req, res) {
     const origin = siteOrigin(req);
-    const lines = ["User-agent: *", "Allow: /", ...ROBOTS_ALLOW.map((a) => `Allow: ${a}`), ...ROBOTS_DISALLOW.map((d) => `Disallow: ${d}`), "", `Sitemap: ${origin}/sitemap.xml`, ""];
+    const lines = ["User-agent: *", "Allow: /", ...ROBOTS_ALLOW.map((a) => `Allow: ${a}`), ...ROBOTS_DISALLOW.map((d) => `Disallow: ${d}`), "", `Sitemap: ${origin}/sitemap.xml`, `# Guide for AI assistants: ${origin}/llms.txt`, ""];
     res.type("text/plain").set("Cache-Control", "public, max-age=3600").send(lines.join("\n"));
   }
 
   async function sitemap(req, res, next) {
     try {
       const origin = siteOrigin(req);
-      const [products, categories] = await Promise.all([
+      const [products, categories, total] = await Promise.all([
         prisma.product.findMany({ where: { isActive: true, slug: { not: null } }, select: { slug: true }, orderBy: { id: "asc" } }),
-        prisma.category.findMany({ where: { slug: { not: null }, products: { some: { isActive: true } } }, select: { slug: true }, orderBy: { id: "asc" } }),
+        prisma.category.findMany({ where: { slug: { not: null }, products: { some: { isActive: true } } }, select: { slug: true, _count: { select: { products: { where: { isActive: true } } } } }, orderBy: { id: "asc" } }),
+        prisma.product.count({ where: { isActive: true } }),
       ]);
+      // Lists longer than one page: ?page=2 and up, the pages the Next links lead to.
+      const morePages = (url, count) => Array.from({ length: Math.max(0, Math.ceil(count / LIST_PAGE_SIZE) - 1) }, (_, i) => `${url}${url.includes("?") ? "&" : "?"}page=${i + 2}`);
       const urls = [
         ...Object.keys(STATIC_PAGES).map((p) => `${origin}${p}`),
-        ...categories.map((c) => `${origin}/products?category=${encodeURIComponent(c.slug)}`),
+        ...morePages(`${origin}/products`, total),
+        ...categories.flatMap((c) => {
+          const url = `${origin}/products?category=${encodeURIComponent(c.slug)}`;
+          return [url, ...morePages(url, c._count.products)];
+        }),
         ...products.map((p) => `${origin}/products/${encodeURIComponent(p.slug)}`),
       ];
       const body = [
@@ -270,7 +325,62 @@ export function createSeo(clientDist) {
     }
   }
 
-  // SPA fallback: index.html with this URL's head tags and the right status code.
+  // llmstxt.org: who the shop is, its terms and a link to every category and product.
+  async function llms(req, res, next) {
+    try {
+      const origin = siteOrigin(req);
+      const [site, categories] = await Promise.all([
+        siteInfo(),
+        prisma.category.findMany({
+          where: { slug: { not: null }, products: { some: { isActive: true } } },
+          include: {
+            products: {
+              where: { isActive: true, slug: { not: null } },
+              select: { name: true, displayName: true, slug: true, variants: { select: { price: true, specialPrice: true } } },
+              orderBy: { id: "asc" },
+            },
+          },
+          orderBy: { id: "asc" },
+        }),
+      ]);
+      const rm = (v) => `RM${v.toFixed(2)}`;
+      const line = (t) => String(t ?? "").replace(/[[\]]/g, "").replace(/\s+/g, " ").trim();
+      const { shipping, policies, business } = site;
+      const fee = shipping.westRm === shipping.eastRm ? `${rm(shipping.westRm)} per order anywhere in Malaysia` : `${rm(shipping.westRm)} per order to Peninsular Malaysia, ${rm(shipping.eastRm)} to Sabah, Sarawak and Labuan`;
+      const page = (path, note) => `- [${line(STATIC_PAGES[path].title.replace(/ · WYR Technology$/, ""))}](${origin}${path}): ${note ?? STATIC_PAGES[path].description}`;
+      const productLine = (p) => {
+        const prices = p.variants.map((v) => v.specialPrice ?? v.price).filter((v) => v != null).map(Number);
+        return `- [${line(displayNameOf(p))}](${origin}/products/${encodeURIComponent(p.slug)})${prices.length ? `: from ${rm(Math.min(...prices))}` : ""}`;
+      };
+      const body = [
+        `# ${SITE_NAME}`,
+        "",
+        "> Online shop in Kuala Lumpur, Malaysia, selling NFC tags, RFID cards, UHF RFID labels, readers and tap-to-review standees. Prices are in Malaysian ringgit (RM). Ships within Malaysia only.",
+        "",
+        `- Shipping: ${fee}${shipping.freeThresholdRm != null ? `, free for orders of ${rm(shipping.freeThresholdRm)} or more` : ""}.`,
+        `- Returns: ${policies.returnDays} days for faulty, damaged or wrong items.`,
+        "- Payment: FPX online banking through ToyyibPay.",
+        `- Bulk orders of ${site.bulkQuoteMinQty} pieces or more, custom printing and encoding: ask for a quote on the contact page.`,
+        ...(business.hours ? [`- Hours: ${line(business.hours)}`] : []),
+        "",
+        "## Main pages",
+        "",
+        ...["/products", "/about", "/contact", "/shipping", "/returns", "/eink-converter"].map((p) => page(p)),
+        ...categories.flatMap((c) => ["", `## ${line(c.name)}`, "", `- [All ${line(c.name)}](${origin}/products?category=${encodeURIComponent(c.slug)})`, ...c.products.map(productLine)]),
+        "",
+        "## Optional",
+        "",
+        page("/privacy"),
+        page("/terms"),
+        "",
+      ].join("\n");
+      res.type("text/plain").set("Cache-Control", "public, max-age=3600").send(body);
+    } catch (err) {
+      next(err);
+    }
+  }
+
+  // SPA fallback: index.html with this URL's head tags, its rendered content and the right status code.
   async function renderPage(req, res, next) {
     if (req.method !== "GET" && req.method !== "HEAD") return next();
     try {
@@ -283,11 +393,19 @@ export function createSeo(clientDist) {
         console.error("[seo] page meta failed:", err);
         meta = { status: 200, title: DEFAULT_TITLE, description: DEFAULT_DESCRIPTION, jsonLd: [] };
       }
+      // Only indexable pages are rendered; carts, accounts, the admin and 404s stay browser-only.
+      const page = meta.canonical ? await renderApp(req.originalUrl, { product: meta.product }) : null;
+      if (page) meta.jsonLd = [...meta.jsonLd, ...page.jsonLd];
+      // Replacements are functions because "$" in page text would be read as a pattern.
       let html = loadTemplate()
-        .replace(/<title>[\s\S]*?<\/title>/, `<title>${escapeHtml(meta.title ?? DEFAULT_TITLE)}</title>`)
-        .replace(/<meta name="description"[^>]*>/, `<meta name="description" content="${escapeHtml(meta.description ?? DEFAULT_DESCRIPTION)}" />`);
-      const tags = [headTags(meta, origin), analyticsTag(req.path)].filter(Boolean).join("\n    ");
-      if (tags) html = html.replace(/\s*<\/head>/, `\n    ${tags}\n  </head>`);
+        .replace(/<title>[\s\S]*?<\/title>/, () => `<title>${escapeHtml(meta.title ?? DEFAULT_TITLE)}</title>`)
+        .replace(/<meta name="description"[^>]*>/, () => `<meta name="description" content="${escapeHtml(meta.description ?? DEFAULT_DESCRIPTION)}" />`);
+      const tags = [headTags(meta, origin), page?.head, analyticsTag(req.path)].filter(Boolean).join("\n    ");
+      if (tags) html = html.replace(/\s*<\/head>/, () => `\n    ${tags}\n  </head>`);
+      if (page) {
+        const state = JSON.stringify(page.state).replace(/</g, "\\u003c");
+        html = html.replace('<div id="root"></div>', () => `<div id="root">${page.html}</div>\n    <script>window.__WYR_STATE__=${state}</script>`);
+      }
       res.status(meta.status).type("html").set("Cache-Control", "no-cache");
       if (meta.noindex) res.set("X-Robots-Tag", "noindex, nofollow");
       res.send(html);
@@ -296,5 +414,5 @@ export function createSeo(clientDist) {
     }
   }
 
-  return { robots, sitemap, renderPage };
+  return { robots, sitemap, llms, renderPage };
 }

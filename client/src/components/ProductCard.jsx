@@ -1,11 +1,30 @@
 import { ImageOff } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { Badge } from "@/components/ui/badge";
 import { Card } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
 import { formatPrice, formatSold } from "@/lib/utils";
 
-export function ProductImage({ src, alt, className, loading = "lazy" }) {
+// Shopee's image CDN makes smaller WebP copies on request; the originals are up to 500 KB each.
+const SHOPEE_IMAGE = /^https:\/\/cf\.shopee\.com\.my\/file\/[\w-]+$/;
+const WIDTHS = [320, 450, 800];
+const resized = (src, width) => `${src}@resize_w${width}_nl.webp`;
+
+const CARD_SIZES = "(min-width: 1024px) 270px, (min-width: 640px) 33vw, 50vw";
+
+/** `sizes`: how wide the image is shown, so the browser fetches the smallest copy that is sharp enough. */
+export function ProductImage({ src, alt, className, loading = "lazy", sizes = CARD_SIZES, priority = false }) {
+  // Falls back to the original if Shopee ever stops serving the smaller copies.
+  const [failed, setFailed] = useState(null);
+  const small = SHOPEE_IMAGE.test(src ?? "") && failed !== src;
+  const ref = useRef(null);
+  useEffect(() => {
+    // An image that failed before React started sends no error event any more.
+    const img = ref.current;
+    if (small && img?.complete && img.currentSrc && img.naturalWidth === 0) setFailed(src);
+  }, [small, src]);
+
   if (!src) {
     return (
       <div className={`bg-muted text-muted-foreground grid place-items-center ${className ?? ""}`}>
@@ -13,11 +32,27 @@ export function ProductImage({ src, alt, className, loading = "lazy" }) {
       </div>
     );
   }
-  // Shopee CDN images; no-referrer avoids hotlink checks.
-  return <img src={src} alt={alt} loading={loading} referrerPolicy="no-referrer" className={`object-cover ${className ?? ""}`} />;
+  return (
+    <img
+      ref={ref}
+      // Shopee CDN images; no-referrer avoids hotlink checks. Set before src so it applies to the request.
+      referrerPolicy="no-referrer"
+      loading={priority ? "eager" : loading}
+      fetchPriority={priority ? "high" : undefined}
+      sizes={small ? sizes : undefined}
+      srcSet={small ? WIDTHS.map((w) => `${resized(src, w)} ${w}w`).join(", ") : undefined}
+      src={small ? resized(src, 450) : src}
+      onError={small ? () => setFailed(src) : undefined}
+      alt={alt}
+      width="450"
+      height="450"
+      className={`object-cover ${className ?? ""}`}
+    />
+  );
 }
 
-export function ProductCard({ product }) {
+/** `heading`: h2 where the cards sit directly under the page title, h3 under a section heading. */
+export function ProductCard({ product, heading: Heading = "h3" }) {
   const { slug, image, minPrice, maxPrice, inStock, category, variantCount } = product;
   const name = product.displayName ?? product.name;
   return (
@@ -33,7 +68,7 @@ export function ProductCard({ product }) {
         </div>
         <div className="flex flex-1 flex-col gap-1.5 p-3">
           {category?.name && <p className="text-muted-foreground text-xs">{category.name}</p>}
-          <h3 className="line-clamp-2 text-sm leading-snug font-medium">{name}</h3>
+          <Heading className="line-clamp-2 text-sm leading-snug font-medium">{name}</Heading>
           <p className="mt-auto pt-1 text-base font-semibold">
             {maxPrice != null && minPrice != null && maxPrice > minPrice && <span className="text-muted-foreground text-xs font-normal">from </span>}
             {formatPrice(minPrice)}

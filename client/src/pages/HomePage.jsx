@@ -27,12 +27,14 @@ import {
 } from "lucide-react";
 import { Link } from "react-router-dom";
 import { ErrorState } from "@/components/ErrorState";
+import { FaqList } from "@/components/FaqList";
 import { ProductCard, ProductCardSkeleton, ProductGrid, ProductImage } from "@/components/ProductCard";
 import { Skeleton } from "@/components/ui/skeleton";
-import { fetchCategories, fetchProducts } from "@/lib/api";
+import { homeFaqs } from "@/lib/faq";
+import { hourText } from "@/lib/policy-text";
+import { BEST_SELLER_COUNT, bestSellersQuery, categoriesQuery } from "@/lib/queries";
 import { useSiteInfo, whatsappLink } from "@/lib/site";
 import { formatPrice, formatSold } from "@/lib/utils";
-import { hourText } from "@/pages/PolicyPages";
 
 const CATEGORY_ICONS = {
   "nfc-tags": Nfc,
@@ -82,13 +84,9 @@ const PERKS = [
 
 // The hero shows the top sellers; the grid below continues from there.
 const HERO_COUNT = 4;
-const BEST_SELLER_COUNT = 12;
 
 function useBestSellers() {
-  return useQuery({
-    queryKey: ["products", { pageSize: BEST_SELLER_COUNT }],
-    queryFn: () => fetchProducts({ pageSize: BEST_SELLER_COUNT }),
-  });
+  return useQuery(bestSellersQuery());
 }
 
 /** Top sellers with photo, price and sold count, so the first screen already shows real products. */
@@ -274,7 +272,7 @@ function SectionHeading({ eyebrow, title, action }) {
 }
 
 function Categories() {
-  const { data, isPending, isError, refetch } = useQuery({ queryKey: ["categories"], queryFn: fetchCategories });
+  const { data, isPending, isError, refetch } = useQuery(categoriesQuery());
   if (isError) return <ErrorState onRetry={() => refetch()} />;
   return (
     <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
@@ -410,6 +408,13 @@ export function HomePage() {
         <SectionHeading eyebrow="Why WYR" title="Local stock, real support" />
         <div className="mt-8">
           <Perks />
+        </div>
+      </section>
+
+      <section className="mx-auto max-w-6xl px-4 pt-20">
+        <SectionHeading eyebrow="Questions" title="Common questions about NFC, RFID and ordering" />
+        <div className="mt-8">
+          <FaqList faqs={homeFaqs(site)} />
         </div>
       </section>
 

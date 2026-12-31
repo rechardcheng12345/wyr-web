@@ -5,13 +5,9 @@ import express, { } from "express";
 import { CORS_ORIGINS } from "./constants.js";
 import { SERVER_ROOT } from "./env.js";
 import { CheckoutError } from "./orders.js";
-import { bulkQuote } from "./pricing.js";
 import { merchantFeed } from "./merchant-feed.js";
 import { createSeo, redirectWww } from "./seo.js";
-import { storeInfo } from "./merchant.js";
-import { getSetting } from "./settings.js";
-import { shippingSummary } from "./shipping.js";
-import { welcomeVoucher } from "./vouchers.js";
+import { siteInfo } from "./site-info.js";
 import { accountRouter } from "./routes/account.js";
 import { adminClientsRouter } from "./routes/admin-clients.js";
 import { adminCostingRouter } from "./routes/admin-costing.js";
@@ -47,6 +43,8 @@ export function createApp() {
     res.set("X-Content-Type-Options", "nosniff");
     res.set("X-Frame-Options", "SAMEORIGIN");
     res.set("Referrer-Policy", "strict-origin-when-cross-origin");
+    // Browser features no page here uses, switched off for the site and anything embedded in it.
+    res.set("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=(), usb=()");
     if (req.secure) res.set("Strict-Transport-Security", "max-age=15552000");
     next();
   });
@@ -65,18 +63,7 @@ export function createApp() {
     res.json({ ok: true });
   });
   app.get("/api/site", async (_req, res) => {
-    const { whatsappNumber, minQty } = bulkQuote();
-    const shipping = shippingSummary();
-    res.json({
-      whatsappNumber,
-      bulkQuoteMinQty: minQty,
-      shopeeUrl: getSetting("shopeeUrl") || null,
-      shipping: { westRm: shipping.westCents / 100, eastRm: shipping.eastCents / 100, freeThresholdRm: shipping.freeThresholdCents == null ? null : shipping.freeThresholdCents / 100 },
-      minOrderSubtotalRm: getSetting("min_order_subtotal"),
-      lowPriceMinQty: getSetting("low_price_min_qty"),
-      welcomeVoucher: await welcomeVoucher(),
-      ...storeInfo(),
-    });
+    res.json(await siteInfo());
   });
   app.use("/api/auth", authRouter);
   app.use("/api/account", accountRouter);
@@ -118,6 +105,7 @@ export function createApp() {
       const seo = createSeo(CLIENT_DIST);
       app.get("/robots.txt", seo.robots);
       app.get("/sitemap.xml", seo.sitemap);
+      app.get("/llms.txt", seo.llms);
       app.get("/merchant-feed.xml", merchantFeed);
       app.use("/system", (_req, res, next) => {
         res.set("X-Robots-Tag", "noindex, nofollow");

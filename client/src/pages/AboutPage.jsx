@@ -17,13 +17,12 @@ const WHAT_WE_SELL = [
 ];
 
 export function AboutPage() {
-  usePageMeta("About us · WYR Technology", "WYR Technology makes NFC and RFID easy to buy in Malaysia: genuine chips, ready stock in Kuala Lumpur and help choosing the right tag.");
+  usePageMeta("About us: NFC & RFID supplier in KL · WYR Technology", "WYR Technology makes NFC and RFID easy to buy in Malaysia: genuine chips, ready stock in Kuala Lumpur and help choosing the right tag.");
   const site = useSiteInfo();
   const whatsapp = whatsappLink(site.whatsappNumber, "Hi WYR Technology, I have a question.");
 
   return (
     <>
-      <title>About us · WYR Technology</title>
       <section className="bg-brand-navy relative overflow-hidden text-white">
         <div className="bg-brand-orange/30 absolute -top-20 right-0 size-72 rounded-full blur-3xl" />
         <div className="relative mx-auto max-w-6xl px-4 py-16 md:py-20">
@@ -51,7 +50,7 @@ export function AboutPage() {
         </div>
         <div className="bg-muted/50 relative grid place-items-center overflow-hidden rounded-3xl border p-12">
           <div className="from-brand-blue/10 to-brand-orange/10 absolute inset-0 bg-gradient-to-br" />
-          <img src={LOGO_SRC} alt="WYR Technology logo" className="relative w-56 max-w-full" />
+          <img src={LOGO_SRC} alt="WYR Technology logo" width="318" height="178" className="relative w-56 max-w-full" />
         </div>
       </section>
 

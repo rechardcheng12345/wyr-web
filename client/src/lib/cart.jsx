@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useState } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react";
 import { tierFor } from "@/lib/pricing";
 
 /** What the cart remembers per line. Price and stock are for display only; the server re-prices at checkout. */
@@ -20,10 +20,18 @@ function load() {
   }
 }
 
-export function CartProvider({ children }) {
-  const [items, setItems] = useState(load);
+/** `hydrating`: the page came server-rendered with an empty cart, so read the saved one only after React has matched it. */
+export function CartProvider({ children, hydrating = import.meta.env.SSR }) {
+  const [items, setItems] = useState(hydrating ? [] : load);
+  const loaded = useRef(!hydrating);
 
   useEffect(() => {
+    if (!loaded.current) {
+      // Don't save the empty starting cart over the real one.
+      loaded.current = true;
+      setItems(load());
+      return;
+    }
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(items));
     } catch {

@@ -1,30 +1,21 @@
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import { ChevronLeft, ChevronRight, Search, X } from "lucide-react";
 import { useEffect, useState } from "react";
-import { useSearchParams } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { ErrorState } from "@/components/ErrorState";
 import { ProductCard, ProductCardSkeleton, ProductGrid } from "@/components/ProductCard";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
-import { fetchCategories, fetchProducts } from "@/lib/api";
+import { fetchProducts } from "@/lib/api";
+import { categoriesQuery, listFilters, PAGE_SIZE, productListQuery, SORTS } from "@/lib/queries";
 import { usePageMeta, useSiteInfo, whatsappLink } from "@/lib/site";
+import { listDescription, listTitle } from "@/lib/titles";
 import { cn } from "@/lib/utils";
-
-const PAGE_SIZE = 24;
-const SORTS = [
-  // "" is the server default: best selling, or best match when searching. Old ?sort=popular links fall back to it.
-  { value: "", label: "Best selling" },
-  { value: "price_asc", label: "Price: low to high" },
-  { value: "price_desc", label: "Price: high to low" },
-  { value: "newest", label: "Newest" },
-];
 
 export function ProductsPage() {
   const [params, setParams] = useSearchParams();
-  const category = params.get("category") ?? "";
-  const q = params.get("q") ?? "";
-  const page = Math.max(1, Number(params.get("page")) || 1);
-  const sort = SORTS.some((s) => s.value === params.get("sort")) ? params.get("sort") : "";
+  const filters = listFilters(params);
+  const { category, q, page, sort } = filters;
 
   // Local input state, pushed to the URL after a short pause.
   const [search, setSearch] = useState(q);
@@ -35,27 +26,27 @@ export function ProductsPage() {
     return () => clearTimeout(t);
   }, [search]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  function update(next) {
-    setParams(
-      (prev) => {
-        const merged = new URLSearchParams(prev);
-        for (const [k, v] of Object.entries(next)) {
-          if (v) merged.set(k, v);
-          else merged.delete(k);
-        }
-        return merged;
-      },
-      { replace: "q" in next },
-    );
+  function merge(prev, next) {
+    const merged = new URLSearchParams(prev);
+    for (const [k, v] of Object.entries(next)) {
+      if (v) merged.set(k, v);
+      else merged.delete(k);
+    }
+    return merged;
   }
+  function update(next) {
+    setParams((prev) => merge(prev, next), { replace: "q" in next });
+  }
+  // Categories and pages are real links, so search engines can follow them to every product.
+  function hrefFor(next) {
+    const query = merge(params, next).toString();
+    return query ? `/products?${query}` : "/products";
+  }
+  const pageHref = (n) => hrefFor({ page: n > 1 ? String(n) : "" });
 
   const site = useSiteInfo();
-  const categories = useQuery({ queryKey: ["categories"], queryFn: fetchCategories });
-  const products = useQuery({
-    queryKey: ["products", { category, q, page, sort }],
-    queryFn: () => fetchProducts({ category, q, page, sort, pageSize: PAGE_SIZE }),
-    placeholderData: keepPreviousData,
-  });
+  const categories = useQuery(categoriesQuery());
+  const products = useQuery({ ...productListQuery(filters), placeholderData: keepPreviousData });
   const isEmpty = products.data?.items.length === 0;
   const popular = useQuery({
     queryKey: ["products", "popular"],
@@ -65,19 +56,14 @@ export function ProductsPage() {
 
   const popularInStock = (popular.data?.items ?? []).filter((p) => p.inStock).slice(0, 4);
   const activeCategory = categories.data?.find((c) => c.slug === category);
-  usePageMeta(
-    activeCategory?.name ? `${activeCategory.name} · WYR Technology` : "Shop NFC tags, RFID cards & readers · WYR Technology",
-    activeCategory?.name
-      ? `Shop ${activeCategory.name} at WYR Technology. Ready stock in Malaysia, ships from Kuala Lumpur.`
-      : "Browse NFC stickers, NTAG213/215/216 tags, RFID and DESFire cards, readers and tap-to-review standees. Ready stock in Malaysia, ships from Kuala Lumpur.",
-  );
+  usePageMeta(listTitle(activeCategory?.name, page), listDescription(activeCategory?.name, page));
   const totalPages = products.data ? Math.max(1, Math.ceil(products.data.total / PAGE_SIZE)) : 1;
 
   return (
     <div className="mx-auto max-w-6xl px-4 py-10">
       <div className="flex flex-col gap-4 md:flex-row md:items-end md:justify-between">
         <div>
-          <h1 className="text-3xl font-bold tracking-tight">{activeCategory?.name ?? "All products"}</h1>
+          <h1 className="text-3xl font-bold tracking-tight">{activeCategory?.name ?? "All products"}{page > 1 && `, page ${page}`}</h1>
           <p className="text-muted-foreground mt-1 text-sm">
             {products.data ? `${products.data.total} product${products.data.total === 1 ? "" : "s"}` : " "}
             {q && <> matching “{q}”</>}
@@ -113,18 +99,18 @@ export function ProductsPage() {
         </div>
       </div>
 
-      <div className="mt-6 flex flex-wrap gap-2" role="group" aria-label="Filter by category">
-        <CategoryChip active={!category} onClick={() => update({ category: "", page: "" })}>
+      <nav className="mt-6 flex flex-wrap gap-2" aria-label="Filter by category">
+        <CategoryChip active={!category} to={hrefFor({ category: "", page: "" })}>
           All
         </CategoryChip>
         {categories.data
           ?.filter((c) => c.productCount > 0 && c.slug)
           .map((c) => (
-            <CategoryChip key={c.id} active={c.slug === category} onClick={() => update({ category: c.slug, page: "" })}>
+            <CategoryChip key={c.id} active={c.slug === category} to={hrefFor({ category: c.slug, page: "" })}>
               {c.name}
             </CategoryChip>
           ))}
-      </div>
+      </nav>
 
       <div className={cn("mt-8 transition-opacity", products.isPlaceholderData && "opacity-60")}>
         {products.isError ? (
@@ -167,7 +153,7 @@ export function ProductsPage() {
         ) : (
           <ProductGrid>
             {products.data.items.map((p) => (
-              <ProductCard key={p.id} product={p} />
+              <ProductCard key={p.id} product={p} heading="h2" />
             ))}
           </ProductGrid>
         )}
@@ -175,33 +161,49 @@ export function ProductsPage() {
 
       {totalPages > 1 && (
         <nav className="mt-10 flex items-center justify-center gap-3" aria-label="Pagination">
-          <Button variant="outline" size="sm" disabled={page <= 1} onClick={() => update({ page: String(page - 1) })}>
+          <PageLink to={page > 1 && pageHref(page - 1)} rel="prev">
             <ChevronLeft /> Previous
-          </Button>
+          </PageLink>
           <span className="text-muted-foreground text-sm">
             Page {page} of {totalPages}
           </span>
-          <Button variant="outline" size="sm" disabled={page >= totalPages} onClick={() => update({ page: String(page + 1) })}>
+          <PageLink to={page < totalPages && pageHref(page + 1)} rel="next">
             Next <ChevronRight />
-          </Button>
+          </PageLink>
         </nav>
       )}
     </div>
   );
 }
 
-function CategoryChip({ active, onClick, children }) {
+function PageLink({ to, rel, children }) {
+  if (!to) {
+    return (
+      <Button variant="outline" size="sm" disabled>
+        {children}
+      </Button>
+    );
+  }
   return (
-    <button
-      type="button"
-      onClick={onClick}
-      aria-pressed={active}
+    <Button variant="outline" size="sm" asChild>
+      <Link to={to} rel={rel}>
+        {children}
+      </Link>
+    </Button>
+  );
+}
+
+function CategoryChip({ active, to, children }) {
+  return (
+    <Link
+      to={to}
+      aria-current={active ? "page" : undefined}
       className={cn(
         "focus-visible:ring-ring/50 rounded-full border px-3.5 py-1.5 text-sm transition-colors outline-none focus-visible:ring-[3px]",
         active ? "bg-foreground text-background border-foreground" : "bg-card hover:bg-accent",
       )}
     >
       {children}
-    </button>
+    </Link>
   );
 }

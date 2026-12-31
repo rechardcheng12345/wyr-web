@@ -20,7 +20,8 @@ import { ProductDetailPage } from "@/pages/ProductDetailPage";
 import { ProductsPage } from "@/pages/ProductsPage";
 import { TrackOrderPage } from "@/pages/TrackOrderPage";
 
-const AdminApp = lazy(() => import("@/admin/AdminApp"));
+// The admin is never server-rendered, so it stays out of the server bundle.
+const AdminApp = import.meta.env.SSR ? () => null : lazy(() => import("@/admin/AdminApp"));
 
 export function App() {
   return (

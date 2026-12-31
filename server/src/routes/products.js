@@ -178,13 +178,13 @@ function searchProducts(products, q) {
   return { matches, fuzzy };
 }
 
-// GET /api/products?category=<slug>&q=<search>&sort=relevance|popular|price_asc|price_desc|newest&page=1&pageSize=24
-productsRouter.get("/", async (req, res) => {
-  const category = firstString(req.query.category);
-  const q = firstString(req.query.q).slice(0, 100);
-  const page = positiveInt(req.query.page, 1);
-  const pageSize = Math.min(positiveInt(req.query.pageSize, 24), MAX_PAGE_SIZE);
-  const requested = firstString(req.query.sort);
+/** The product list for a query string's parameters. Also used to server-render the shop pages (seo.js). */
+export async function listProducts(query) {
+  const category = firstString(query.category);
+  const q = firstString(query.q).slice(0, 100);
+  const page = positiveInt(query.page, 1);
+  const pageSize = Math.min(positiveInt(query.pageSize, 24), MAX_PAGE_SIZE);
+  const requested = firstString(query.sort);
   // Default listing order is best selling (sold = admin "sold base" + real orders).
   const sort = SORTS.has(requested) ? requested : q ? "relevance" : "popular";
 
@@ -220,18 +220,49 @@ productsRouter.get("/", async (req, res) => {
 
   const total = rows.length;
   const items = rows.slice((page - 1) * pageSize, page * pageSize).map(({ p }) => serializeSummary(p, sold(p.id)));
-  res.json({ items, total, page, pageSize, sort, fuzzy });
+  return { items, total, page, pageSize, sort, fuzzy };
+}
+
+const RELATED_COUNT = 4;
+
+// The next products of the same category, by id and wrapping round, so every product is linked
+// from its neighbours instead of the best sellers collecting all the links.
+async function relatedProducts(product, sold) {
+  if (!product.categoryId) return [];
+  const ids = (await prisma.product.findMany({ where: { isActive: true, slug: { not: null }, categoryId: product.categoryId }, select: { id: true }, orderBy: { id: "asc" } })).map((p) => p.id);
+  const at = ids.indexOf(product.id);
+  const next = [...ids.slice(at + 1), ...ids.slice(0, Math.max(at, 0))].slice(0, RELATED_COUNT);
+  if (next.length === 0) return [];
+  const rows = await prisma.product.findMany({ where: { id: { in: next } }, include: listInclude });
+  return rows.sort((a, b) => next.indexOf(a.id) - next.indexOf(b.id)).map((p) => serializeSummary(p, sold(p.id)));
+}
+
+/** One product as its page shows it, with the database row it came from; null if it isn't on the shop. */
+export async function findProductDetail(slug) {
+  const raw = await prisma.product.findFirst({ where: { slug, isActive: true }, include: { ...detailInclude, faqs: { orderBy: [{ sortOrder: "asc" }, { id: "asc" }] } } });
+  if (!raw) return null;
+  const sold = await soldByProduct();
+  return {
+    raw,
+    product: {
+      ...serializeDetail(raw, sold(raw.id)),
+      faqs: raw.faqs.map((f) => ({ question: f.question, answer: f.answer })),
+      related: await relatedProducts(raw, sold),
+    },
+  };
+}
+
+// GET /api/products?category=<slug>&q=<search>&sort=relevance|popular|price_asc|price_desc|newest&page=1&pageSize=24
+productsRouter.get("/", async (req, res) => {
+  res.json(await listProducts(req.query));
 });
 
 // GET /api/products/:slug
 productsRouter.get("/:slug", async (req, res) => {
-  const product = await prisma.product.findFirst({
-    where: { slug: req.params.slug, isActive: true },
-    include: detailInclude,
-  });
-  if (!product) {
+  const found = await findProductDetail(req.params.slug);
+  if (!found) {
     res.status(404).json({ error: "Product not found" });
     return;
   }
-  res.json(serializeDetail(product, (await soldByProduct())(product.id)));
+  res.json(found.product);
 });

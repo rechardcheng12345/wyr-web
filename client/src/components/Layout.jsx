@@ -1,5 +1,5 @@
 import { Menu, MessageCircle, Search, ShoppingCart, User, X } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, NavLink, Outlet, useLocation, useNavigate } from "react-router-dom";
 import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { AnnouncementBar } from "@/components/PromoBanners";
@@ -116,8 +116,12 @@ export function Layout() {
   const whatsapp = whatsappLink(site.whatsappNumber, "Hi WYR Technology, I have a question.");
   const [menuOpen, setMenuOpen] = useState(false);
   useEffect(() => setMenuOpen(false), [pathname]);
+  // Not on the first page: a server-rendered page can already be scrolled before this runs.
   // Braces matter: newer Chrome returns a Promise from scrollTo, and React would call it as the cleanup.
+  const shownPath = useRef(pathname);
   useEffect(() => {
+    if (shownPath.current === pathname) return;
+    shownPath.current = pathname;
     window.scrollTo(0, 0);
   }, [pathname]);
 
@@ -193,7 +197,7 @@ export function Layout() {
           <div className="sm:col-span-2 lg:col-span-1">
             <div className="flex items-center gap-2.5">
               <span className="rounded-lg bg-white p-1.5">
-                <img src={LOGO_SRC} alt="" className="h-6 w-auto" />
+                <img src={LOGO_SRC} alt="" width="318" height="178" className="h-6 w-auto" />
               </span>
               <span className="font-bold text-white">WYR Technology</span>
             </div>

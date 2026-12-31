@@ -229,7 +229,6 @@ export function EinkConverterPage() {
 
   return (
     <>
-      <title>{TITLE}</title>
       <section className="bg-brand-navy relative overflow-hidden text-white">
         <div className="bg-brand-orange/30 absolute -top-20 right-0 size-72 rounded-full blur-3xl" />
         <div className="relative mx-auto max-w-6xl px-4 py-12 md:py-16">
@@ -477,7 +476,7 @@ function Segmented({ value, onChange, options }) {
 function Tip({ title, children }) {
   return (
     <div>
-      <h3 className="font-semibold text-slate-900">{title}</h3>
+      <h2 className="font-semibold text-slate-900">{title}</h2>
       <p className="mt-1 leading-relaxed">{children}</p>
     </div>
   );
