@@ -1,11 +1,11 @@
 import { useEffect } from "react";
 import { useQuery } from "@tanstack/react-query";
-import { get } from "@/lib/api";
+import { siteQuery } from "@/lib/queries";
 
 export const LOGO_SRC = "/images/wyr-logo-mark.png";
 
 export function useSiteInfo() {
-  const { data } = useQuery({ queryKey: ["site"], queryFn: () => get("/api/site"), staleTime: Infinity });
+  const { data } = useQuery(siteQuery());
   return data ?? { whatsappNumber: null, bulkQuoteMinQty: 50, shopeeUrl: null, shipping: null, minOrderSubtotalRm: null, welcomeVoucher: null };
 }
 

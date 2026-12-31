@@ -3,26 +3,26 @@ import { ChevronRight, MessageCircle, RotateCcw, ShoppingCart, Truck } from "luc
 import { useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import { ErrorState } from "@/components/ErrorState";
+import { FaqList } from "@/components/FaqList";
 import { MarketplaceStrip } from "@/components/MarketplaceStrip";
-import { ProductImage } from "@/components/ProductCard";
+import { ProductCard, ProductGrid, ProductImage } from "@/components/ProductCard";
 import { QtyStepper } from "@/components/QtyStepper";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
-import { ApiError, fetchProduct } from "@/lib/api";
+import { ApiError } from "@/lib/api";
 import { useCart } from "@/lib/cart";
+import { hourText } from "@/lib/policy-text";
 import { lineTotal, savingPct, tierFor } from "@/lib/pricing";
+import { productQuery } from "@/lib/queries";
 import { shippingText, usePageMeta, useSiteInfo } from "@/lib/site";
-import { hourText } from "@/pages/PolicyPages";
+import { productTitle } from "@/lib/titles";
 import { cn, formatPrice, formatPriceRange, formatSold } from "@/lib/utils";
 import { NotFoundPage } from "./NotFoundPage";
 
 export function ProductDetailPage() {
   const { slug = "" } = useParams();
-  const { data, isPending, isError, error, refetch } = useQuery({
-    queryKey: ["product", slug],
-    queryFn: () => fetchProduct(slug),
-  });
+  const { data, isPending, isError, error, refetch } = useQuery(productQuery(slug));
 
   if (isError) {
     if (error instanceof ApiError && error.status === 404) return <NotFoundPage />;
@@ -52,7 +52,7 @@ function metaDescription(product, name) {
 function ProductView({ product }) {
   const site = useSiteInfo();
   const name = product.displayName ?? product.name;
-  usePageMeta(`${name} · WYR Technology`, metaDescription(product, name));
+  usePageMeta(productTitle(name, product.category?.name), metaDescription(product, name));
   const galleryImages = product.images.filter((i) => i.variantId === null);
   // ?variant=<id> (used by Google Shopping links, see server/src/merchant-feed.js) preselects that variant.
   const [searchParams] = useSearchParams();
@@ -92,11 +92,11 @@ function ProductView({ product }) {
       <div className="mt-6 grid gap-10 md:grid-cols-2">
         <div>
           <div className="bg-card aspect-square overflow-hidden rounded-xl border">
-            <ProductImage src={imageUrl} alt={name} className="size-full" />
+            <ProductImage src={imageUrl} alt={name} priority sizes="(min-width: 1152px) 536px, (min-width: 768px) 46vw, 94vw" className="size-full" />
           </div>
           {thumbs.length > 1 && (
             <div className="mt-3 grid grid-cols-5 gap-2">
-              {thumbs.slice(0, 10).map((img) => (
+              {thumbs.slice(0, 10).map((img, i) => (
                 <button
                   key={img.url}
                   type="button"
@@ -105,9 +105,9 @@ function ProductView({ product }) {
                     "focus-visible:ring-ring/50 aspect-square overflow-hidden rounded-lg border-2 outline-none focus-visible:ring-[3px]",
                     img.url === imageUrl ? "border-primary" : "border-transparent hover:border-border",
                   )}
-                  aria-label="Show image"
+                  aria-label={`Show photo ${i + 1}`}
                 >
-                  <ProductImage src={img.url} alt="" className="size-full" />
+                  <ProductImage src={img.url} alt={`${name}, photo ${i + 1}`} sizes="110px" className="size-full" />
                 </button>
               ))}
             </div>
@@ -191,13 +191,35 @@ function ProductView({ product }) {
           {product.description && (
             <section className="border-t pt-6">
               <h2 className="text-lg font-semibold">Description</h2>
-              <div className="text-muted-foreground mt-3 text-sm leading-relaxed whitespace-pre-line">{product.description}</div>
+              <div className="text-muted-foreground mt-3 text-sm leading-relaxed [overflow-wrap:anywhere] whitespace-pre-line">{product.description}</div>
             </section>
           )}
 
           <MarketplaceStrip links={product.marketplaces} welcomeVoucher={site.welcomeVoucher} />
         </div>
       </div>
+
+      {product.faqs?.length > 0 && (
+        <section className="mt-16">
+          <h2 className="text-xl font-bold tracking-tight sm:text-2xl">Questions about this product</h2>
+          <div className="mt-6">
+            <FaqList faqs={product.faqs} />
+          </div>
+        </section>
+      )}
+
+      {product.related?.length > 0 && (
+        <section className="mt-16" data-testid="related-products">
+          <h2 className="text-xl font-bold tracking-tight sm:text-2xl">More in {product.category?.name ?? "this category"}</h2>
+          <div className="mt-6">
+            <ProductGrid>
+              {product.related.map((p) => (
+                <ProductCard key={p.id} product={p} />
+              ))}
+            </ProductGrid>
+          </div>
+        </section>
+      )}
     </div>
   );
 }

@@ -1,5 +1,6 @@
 import { Clock, Mail, MapPin, MessageCircle, Phone } from "lucide-react";
 import { Link } from "react-router-dom";
+import { dayRangeText, hourText } from "@/lib/policy-text";
 import { formatPrice } from "@/lib/utils";
 import { usePageMeta, useSiteInfo, whatsappLink } from "@/lib/site";
 
@@ -8,15 +9,6 @@ import { usePageMeta, useSiteInfo, whatsappLink } from "@/lib/site";
 // the same values server/src/merchant.js gives Google, so the pages and Google never disagree.
 
 const UPDATED = "11 November 2026";
-
-/** 15 -> "3pm", 0 -> "midnight", 12 -> "12 noon". */
-export function hourText(h) {
-  if (h === 0) return "midnight";
-  if (h === 12) return "12 noon";
-  return h < 12 ? `${h}am` : `${h - 12}pm`;
-}
-
-export const dayRangeText = ([min, max]) => (min === max ? `${min} working day${min === 1 ? "" : "s"}` : `${min} to ${max} working days`);
 
 /** "WYR Technology (202403123456)" when a registration number is set. */
 export function legalName(business) {
@@ -79,7 +71,6 @@ function PolicyPage({ eyebrow, title, intro, metaTitle, metaDescription, childre
   usePageMeta(metaTitle, metaDescription);
   return (
     <>
-      <title>{metaTitle}</title>
       <section className="bg-brand-navy relative overflow-hidden text-white">
         <div className="bg-brand-orange/30 absolute -top-20 right-0 size-72 rounded-full blur-3xl" />
         <div className="relative mx-auto max-w-6xl px-4 py-14 md:py-16">
