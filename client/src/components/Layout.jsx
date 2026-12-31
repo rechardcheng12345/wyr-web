@@ -20,6 +20,7 @@ function CartLink() {
       data-testid="header-cart"
     >
       <ShoppingCart className="size-5" />
+      <span className="sr-only">Cart</span>
       {count > 0 && (
         <span className="bg-primary text-primary-foreground absolute -top-0.5 -right-0.5 grid h-5 min-w-5 place-items-center rounded-full px-1 text-[11px] font-semibold">
           {count > 99 ? "99+" : count}
@@ -78,7 +79,7 @@ const navClass = ({ isActive }) =>
 function Logo({ className }) {
   return (
     <Link to="/" className={cn("flex shrink-0 items-center gap-2.5", className)} aria-label="WYR Technology home">
-      <img src={LOGO_SRC} alt="" width="318" height="178" className="h-8 w-auto" />
+      <img src={LOGO_SRC} alt="WYR logo" width="318" height="178" className="h-8 w-auto" />
       <span className="leading-none">
         <span className="block text-[15px] font-bold tracking-tight">WYR Technology</span>
         <span className="text-muted-foreground block text-[10px] font-medium tracking-[0.14em] uppercase">NFC · RFID · UHF</span>
@@ -197,7 +198,7 @@ export function Layout() {
           <div className="sm:col-span-2 lg:col-span-1">
             <div className="flex items-center gap-2.5">
               <span className="rounded-lg bg-white p-1.5">
-                <img src={LOGO_SRC} alt="" width="318" height="178" className="h-6 w-auto" />
+                <img src={LOGO_SRC} alt="WYR Technology, Kuala Lumpur" width="318" height="178" loading="lazy" className="h-6 w-auto" />
               </span>
               <span className="font-bold text-white">WYR Technology</span>
             </div>
