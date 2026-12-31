@@ -41,7 +41,8 @@ export function ProductImage({ src, alt, className, loading = "lazy", sizes = CA
       fetchPriority={priority ? "high" : undefined}
       sizes={small ? sizes : undefined}
       srcSet={small ? WIDTHS.map((w) => `${resized(src, w)} ${w}w`).join(", ") : undefined}
-      src={small ? resized(src, 450) : src}
+      // Only used by browsers and crawlers that ignore srcSet.
+      src={small ? resized(src, priority ? 450 : 320) : src}
       onError={small ? () => setFailed(src) : undefined}
       alt={alt}
       width="450"

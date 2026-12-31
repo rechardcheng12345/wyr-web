@@ -102,7 +102,7 @@ function HeroBestSellers() {
         <div className="mt-4 grid grid-cols-2 gap-3 sm:gap-4">
           {isPending
             ? Array.from({ length: HERO_COUNT }, (_, i) => <Skeleton key={i} className="aspect-[3/4] rounded-2xl bg-white/10" />)
-            : data.items.slice(0, HERO_COUNT).map((p) => {
+            : data.items.slice(0, HERO_COUNT).map((p, i) => {
                 const name = p.displayName ?? p.name;
                 return (
                   <Link
@@ -110,7 +110,7 @@ function HeroBestSellers() {
                     to={`/products/${p.slug}`}
                     className="group focus-visible:ring-brand-orange text-foreground flex flex-col overflow-hidden rounded-2xl bg-white shadow-lg transition-transform outline-none hover:-translate-y-0.5 focus-visible:ring-2"
                   >
-                    <ProductImage src={p.image} alt={name} loading="eager" className="aspect-square w-full" />
+                    <ProductImage src={p.image} alt={name} loading={i < 2 ? "eager" : "lazy"} className="aspect-square w-full" />
                     <span className="flex flex-1 flex-col gap-1 p-3">
                       <span className="line-clamp-2 text-sm leading-snug font-medium">{name}</span>
                       <span className="mt-auto flex flex-wrap items-baseline justify-between gap-x-2 pt-1">

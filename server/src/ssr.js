@@ -30,15 +30,20 @@ function loadBundle() {
 export async function renderApp(url, { product } = {}) {
   const entry = await loadBundle();
   if (!entry) return null;
-  try {
-    return await entry.render(url, {
-      site: siteInfo,
-      categories: listCategories,
-      products: listProducts,
-      product: async (slug) => product ?? (await findProductDetail(slug))?.product ?? null,
-    });
-  } catch (err) {
-    console.error(`[ssr] rendering ${url} failed:`, err);
-    return null;
+  const load = {
+    site: siteInfo,
+    categories: listCategories,
+    products: listProducts,
+    product: async (slug) => product ?? (await findProductDetail(slug))?.product ?? null,
+  };
+  // One more try after a moment: a brief database error shouldn't give a crawler an empty page.
+  for (let attempt = 1; attempt <= 2; attempt++) {
+    try {
+      return await entry.render(url, load);
+    } catch (err) {
+      console.error(`[ssr] rendering ${url} failed (try ${attempt} of 2):`, err);
+      if (attempt === 1) await new Promise((resolve) => setTimeout(resolve, 250));
+    }
   }
+  return null;
 }
