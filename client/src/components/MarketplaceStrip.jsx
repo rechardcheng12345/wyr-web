@@ -7,7 +7,7 @@ const PLATFORMS = {
 };
 
 /** Secondary to the site's own checkout: links out to the same product on each marketplace. */
-export function MarketplaceStrip({ links, welcomeVoucher, className }) {
+export function MarketplaceStrip({ links, itemName, welcomeVoucher, className }) {
   const available = links.filter((l) => l.url && PLATFORMS[l.platform]);
   if (available.length === 0) return null;
 
@@ -29,6 +29,7 @@ export function MarketplaceStrip({ links, welcomeVoucher, className }) {
               href={l.url}
               target="_blank"
               rel="noopener noreferrer"
+              data-item-name={itemName} // read by lib/analytics.js
               className={cn(
                 "bg-background inline-flex h-10 items-center justify-center gap-2 rounded-md border px-4 text-sm font-semibold transition-colors",
                 "focus-visible:ring-ring/50 outline-none focus-visible:ring-[3px]",

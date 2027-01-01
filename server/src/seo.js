@@ -26,9 +26,32 @@ const DEFAULT_TITLE = "WYR Technology · NFC & RFID hardware";
 const DEFAULT_DESCRIPTION = "WYR Technology: NFC tags, RFID cards, readers and tap-to-review standees. Ready stock in Kuala Lumpur.";
 const DEFAULT_IMAGE = "/images/logo.jpeg";
 
+// The home page's title and description and CATEGORY_META mirror client/src/lib/titles.js.
+const HOME_TITLE = "RFID & NFC Reader, Tag and Card Supplier in Malaysia | WYR";
+const HOME_DESCRIPTION = "RFID readers, NFC tags, UHF tags and RFID cards with ready stock in KL. Clear prices per piece, lower for bigger quantities. Delivery across Malaysia.";
+
+const CATEGORY_META = {
+  "readers-writers": {
+    title: "RFID Readers & NFC Card Readers in Malaysia | WYR",
+    description: "USB RFID readers and NFC card readers in Malaysia: 125 kHz, 13.56 MHz and UHF, including the ACR122U, plus barcode scanners. Ready stock, ships from KL.",
+  },
+  "nfc-tags": {
+    title: "NFC Tags & NTAG213/215 NFC Stickers in Malaysia | WYR",
+    description: "NTAG213 and NTAG215 NFC stickers you can program with a phone, plus 13.56 MHz coin tags and inlays. Ready stock in Malaysia, ships from Kuala Lumpur.",
+  },
+  "uhf-rfid-tags": {
+    title: "UHF RFID Tags & Labels Supplier in Malaysia | WYR",
+    description: "UHF RFID tags in Malaysia: 860–960 MHz wet inlays, soft labels, windshield tags and anti-metal tags for stock, assets and vehicles. Ships from Kuala Lumpur.",
+  },
+  "card-printers": {
+    title: "HiTi Card Printer & YMCKO Ribbon in Malaysia | WYR",
+    description: "HiTi CS-200e ID card printer, YMCKO colour ribbon, black resin ribbon and blank white PVC cards. Ready stock in Malaysia, ships from Kuala Lumpur.",
+  },
+};
+
 // Public pages worth indexing (path -> title, description).
 const STATIC_PAGES = {
-  "/": { title: DEFAULT_TITLE, description: DEFAULT_DESCRIPTION },
+  "/": { title: HOME_TITLE, description: HOME_DESCRIPTION },
   "/products": {
     title: "Shop NFC tags, RFID cards & readers · WYR Technology",
     description: "Browse NFC stickers, NTAG213/215/216 tags, RFID and DESFire cards, readers and tap-to-review standees. Ready stock in Malaysia, ships from Kuala Lumpur.",
@@ -104,12 +127,14 @@ function productTitle(name, category) {
 }
 
 function listTitle(category, page) {
-  if (page > 1) return `${category ?? "NFC tags, RFID cards & readers"} · Page ${page} · ${SITE_NAME}`;
-  return category ? `${category} in Malaysia · ${SITE_NAME}` : STATIC_PAGES["/products"].title;
+  if (page > 1) return `${category?.name ?? "NFC tags, RFID cards & readers"} · Page ${page} · ${SITE_NAME}`;
+  if (CATEGORY_META[category?.slug]) return CATEGORY_META[category.slug].title;
+  return category ? `${category.name} in Malaysia · ${SITE_NAME}` : STATIC_PAGES["/products"].title;
 }
 
 function listDescription(category, page) {
-  if (category) return `${page > 1 ? `Page ${page}: shop` : "Shop"} ${category} at WYR Technology. Ready stock in Malaysia, ships from Kuala Lumpur.`;
+  if (page === 1 && CATEGORY_META[category?.slug]) return CATEGORY_META[category.slug].description;
+  if (category) return `${page > 1 ? `Page ${page}: shop` : "Shop"} ${category.name} at WYR Technology. Ready stock in Malaysia, ships from Kuala Lumpur.`;
   if (page > 1) return `Page ${page} of our NFC tags, RFID cards, readers and tap-to-review standees. Ready stock in Malaysia, ships from Kuala Lumpur.`;
   return STATIC_PAGES["/products"].description;
 }
@@ -200,8 +225,8 @@ async function pageMeta(req, origin) {
         if (page > Math.ceil(total / LIST_PAGE_SIZE)) page = 1;
       }
       const params = new URLSearchParams({ ...(category && { category: category.slug }), ...(page > 1 && { page: String(page) }) }).toString();
-      meta.title = listTitle(category?.name, page);
-      meta.description = listDescription(category?.name, page);
+      meta.title = listTitle(category, page);
+      meta.description = listDescription(category, page);
       meta.canonical = `${origin}/products${params && `?${params}`}`;
       meta.jsonLd.push(breadcrumbJsonLd([home, { name: "Products", item: `${origin}/products` }, ...(category ? [{ name: category.name, item: `${origin}/products?category=${encodeURIComponent(category.slug)}` }] : [])]));
     } else if (p !== "/") {
@@ -297,25 +322,31 @@ export function createSeo(clientDist) {
     try {
       const origin = siteOrigin(req);
       const [products, categories, total] = await Promise.all([
-        prisma.product.findMany({ where: { isActive: true, slug: { not: null } }, select: { slug: true }, orderBy: { id: "asc" } }),
-        prisma.category.findMany({ where: { slug: { not: null }, products: { some: { isActive: true } } }, select: { slug: true, _count: { select: { products: { where: { isActive: true } } } } }, orderBy: { id: "asc" } }),
+        prisma.product.findMany({ where: { isActive: true, slug: { not: null } }, select: { slug: true, categoryId: true, createdAt: true }, orderBy: { id: "asc" } }),
+        prisma.category.findMany({ where: { slug: { not: null }, products: { some: { isActive: true } } }, select: { id: true, slug: true, _count: { select: { products: { where: { isActive: true } } } } }, orderBy: { id: "asc" } }),
         prisma.product.count({ where: { isActive: true } }),
       ]);
       // Lists longer than one page: ?page=2 and up, the pages the Next links lead to.
       const morePages = (url, count) => Array.from({ length: Math.max(0, Math.ceil(count / LIST_PAGE_SIZE) - 1) }, (_, i) => `${url}${url.includes("?") ? "&" : "?"}page=${i + 2}`);
+      // <lastmod> as a W3C date. The products table has no updated_at, so this is the day a product was added;
+      // later edits don't show. Lists and static pages carry the day of their newest product.
+      const newest = (list) => list.reduce((latest, p) => (p.createdAt > latest ? p.createdAt : latest), null);
+      const entry = (loc, date) => ({ loc, lastmod: date?.toISOString().slice(0, 10) });
+      const latest = newest(products);
       const urls = [
-        ...Object.keys(STATIC_PAGES).map((p) => `${origin}${p}`),
-        ...morePages(`${origin}/products`, total),
+        ...Object.keys(STATIC_PAGES).map((p) => entry(`${origin}${p}`, latest)),
+        ...morePages(`${origin}/products`, total).map((u) => entry(u, latest)),
         ...categories.flatMap((c) => {
           const url = `${origin}/products?category=${encodeURIComponent(c.slug)}`;
-          return [url, ...morePages(url, c._count.products)];
+          const date = newest(products.filter((p) => p.categoryId === c.id));
+          return [url, ...morePages(url, c._count.products)].map((u) => entry(u, date));
         }),
-        ...products.map((p) => `${origin}/products/${encodeURIComponent(p.slug)}`),
+        ...products.map((p) => entry(`${origin}/products/${encodeURIComponent(p.slug)}`, p.createdAt)),
       ];
       const body = [
         '<?xml version="1.0" encoding="UTF-8"?>',
         '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">',
-        ...urls.map((u) => `  <url><loc>${escapeHtml(u)}</loc></url>`),
+        ...urls.map(({ loc, lastmod }) => `  <url><loc>${escapeHtml(loc)}</loc>${lastmod ? `<lastmod>${lastmod}</lastmod>` : ""}</url>`),
         "</urlset>",
         "",
       ].join("\n");
