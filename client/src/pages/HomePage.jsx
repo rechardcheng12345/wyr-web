@@ -31,11 +31,14 @@ import { FaqList } from "@/components/FaqList";
 import { ProductCard, ProductCardSkeleton, ProductGrid, ProductImage } from "@/components/ProductCard";
 import { Skeleton } from "@/components/ui/skeleton";
 import { homeFaqs } from "@/lib/faq";
+import { categoryName, useLang, useLocalHref, useT } from "@/lib/i18n";
+import { MS_HOME_META } from "@/lib/ms-content";
 import { hourText } from "@/lib/policy-text";
 import { BEST_SELLER_COUNT, bestSellersQuery, categoriesQuery } from "@/lib/queries";
 import { usePageMeta, useSiteInfo, whatsappLink } from "@/lib/site";
 import { HOME_DESCRIPTION, HOME_TITLE } from "@/lib/titles";
-import { formatPrice, formatSold } from "@/lib/utils";
+import { TRADING_CATEGORY } from "@/lib/trading";
+import { formatPrice, soldCount } from "@/lib/utils";
 
 const CATEGORY_ICONS = {
   "nfc-tags": Nfc,
@@ -93,13 +96,15 @@ function useBestSellers() {
 /** Top sellers with photo, price and sold count, so the first screen already shows real products. */
 function HeroBestSellers() {
   const { data, isPending, isError } = useBestSellers();
+  const t = useT();
+  const localHref = useLocalHref();
   if (isError) return null;
   return (
     <div className="relative">
       <div className="bg-brand-orange/25 absolute -top-12 -right-10 size-56 rounded-full blur-3xl" aria-hidden />
       <div className="bg-brand-blue/40 absolute -bottom-12 -left-10 size-56 rounded-full blur-3xl" aria-hidden />
       <div className="relative">
-        <p className="text-xs font-semibold tracking-[0.14em] text-slate-300 uppercase">Best sellers</p>
+        <p className="text-xs font-semibold tracking-[0.14em] text-slate-300 uppercase">{t("Best sellers")}</p>
         <div className="mt-4 grid grid-cols-2 gap-3 sm:gap-4">
           {isPending
             ? Array.from({ length: HERO_COUNT }, (_, i) => <Skeleton key={i} className="aspect-[3/4] rounded-2xl bg-white/10" />)
@@ -108,7 +113,7 @@ function HeroBestSellers() {
                 return (
                   <Link
                     key={p.id}
-                    to={`/products/${p.slug}`}
+                    to={localHref(`/products/${p.slug}`)}
                     className="group focus-visible:ring-brand-orange text-foreground flex flex-col overflow-hidden rounded-2xl bg-white shadow-lg transition-transform outline-none hover:-translate-y-0.5 focus-visible:ring-2"
                   >
                     <ProductImage src={p.image} alt={name} loading={i < 2 ? "eager" : "lazy"} className="aspect-square w-full" />
@@ -117,11 +122,11 @@ function HeroBestSellers() {
                       <span className="mt-auto flex flex-wrap items-baseline justify-between gap-x-2 pt-1">
                         <span className="font-semibold">
                           {p.maxPrice != null && p.minPrice != null && p.maxPrice > p.minPrice && (
-                            <span className="text-muted-foreground text-xs font-normal">from </span>
+                            <span className="text-muted-foreground text-xs font-normal">{t("from ")}</span>
                           )}
                           {formatPrice(p.minPrice)}
                         </span>
-                        {p.sold > 0 && <span className="text-muted-foreground text-xs">{formatSold(p.sold)}</span>}
+                        {p.sold > 0 && <span className="text-muted-foreground text-xs">{t("{n} sold", { n: soldCount(p.sold) })}</span>}
                       </span>
                     </span>
                   </Link>
@@ -134,6 +139,7 @@ function HeroBestSellers() {
 }
 
 function Hero({ whatsapp }) {
+  const t = useT();
   return (
     <section className="bg-brand-navy relative overflow-hidden text-white">
       <div
@@ -144,20 +150,20 @@ function Hero({ whatsapp }) {
         <div>
           <p className="inline-flex items-center gap-2 rounded-full bg-white/10 px-3 py-1 text-xs font-medium ring-1 ring-white/15">
             <span className="bg-brand-orange size-1.5 rounded-full" />
-            NFC · RFID · UHF supplier in Malaysia
+            {t("NFC · RFID · UHF supplier in Malaysia")}
           </p>
           <h1 className="mt-5 text-4xl font-extrabold tracking-tight text-balance sm:text-5xl lg:text-[3.2rem] lg:leading-[1.08]">
-            NFC tags, RFID cards & readers, <span className="text-brand-orange">in stock in Kuala Lumpur</span>
+            {t("NFC tags, RFID cards & readers,")} <span className="text-brand-orange">{t("in stock in Kuala Lumpur")}</span>
           </h1>
           <p className="mt-5 max-w-lg text-lg text-slate-300">
-            NTAG stickers, access cards, key fobs, UHF labels and USB readers. Clear prices per piece, and lower prices for bigger quantities.
+            {t("NTAG stickers, access cards, key fobs, UHF labels and USB readers. Clear prices per piece, and lower prices for bigger quantities.")}
           </p>
           <div className="mt-8 flex flex-wrap gap-3">
             <Link
               to="/products"
               className="bg-brand-orange hover:bg-brand-orange-deep inline-flex h-12 items-center gap-2 rounded-lg px-6 font-semibold text-white shadow-lg transition-colors"
             >
-              Shop all products <ArrowRight className="size-4" />
+              {t("Shop all products")} <ArrowRight className="size-4" />
             </Link>
             {whatsapp && (
               <a
@@ -166,15 +172,15 @@ function Hero({ whatsapp }) {
                 rel="noreferrer"
                 className="inline-flex h-12 items-center gap-2 rounded-lg px-6 font-semibold text-white ring-1 ring-white/30 transition-colors hover:bg-white/10"
               >
-                <MessageCircle className="size-4" /> Get a bulk quote
+                <MessageCircle className="size-4" /> {t("Get a bulk quote")}
               </a>
             )}
           </div>
           <ul className="mt-8 flex flex-wrap gap-x-6 gap-y-2 text-sm text-slate-300">
-            {["Ready stock in KL", "Genuine NXP chips", "Ships to all of Malaysia"].map((t) => (
-              <li key={t} className="flex items-center gap-1.5">
+            {["Ready stock in KL", "Genuine NXP chips", "Ships to all of Malaysia"].map((point) => (
+              <li key={point} className="flex items-center gap-1.5">
                 <CheckCircle2 className="text-brand-orange size-4" />
-                {t}
+                {t(point)}
               </li>
             ))}
           </ul>
@@ -190,23 +196,25 @@ const ringgit = (v) => `RM${Number.isInteger(v) ? v : v.toFixed(2)}`;
 /** What a first-time buyer checks before paying: delivery cost and speed, payment, returns, who the seller is. */
 function TrustStrip({ site }) {
   const { shipping, policies, business } = site;
-  const everywhere = "Anywhere in Malaysia, Sabah and Sarawak included";
+  const lang = useLang();
+  const t = useT();
+  const everywhere = t("Anywhere in Malaysia, Sabah and Sarawak included");
   const items = [
     shipping?.freeThresholdRm != null
-      ? { icon: Truck, title: `Free shipping from ${ringgit(shipping.freeThresholdRm)}`, body: everywhere, to: "/shipping" }
-      : { icon: Truck, title: "Ships nationwide", body: everywhere, to: "/shipping" },
+      ? { icon: Truck, title: t("Free shipping from {amount}", { amount: ringgit(shipping.freeThresholdRm) }), body: everywhere, to: "/shipping" }
+      : { icon: Truck, title: t("Ships nationwide"), body: everywhere, to: "/shipping" },
     policies && {
       icon: Clock,
-      title: "Same-day dispatch",
-      body: `For orders paid before ${hourText(policies.dispatchCutoffHour)} on a working day`,
+      title: t("Same-day dispatch"),
+      body: t("For orders paid before {hour} on a working day", { hour: hourText(policies.dispatchCutoffHour, lang) }),
       to: "/shipping",
     },
-    { icon: ShieldCheck, title: "Secure FPX payment", body: "Pay by online banking through ToyyibPay" },
-    policies && { icon: RotateCcw, title: `${policies.returnDays}-day returns`, body: "If an item is faulty or not what you ordered", to: "/returns" },
-    business?.regNo && { icon: BadgeCheck, title: "Registered company", body: `SSM no. ${business.regNo}`, to: "/about" },
+    { icon: ShieldCheck, title: t("Secure FPX payment"), body: t("Pay by online banking through ToyyibPay") },
+    policies && { icon: RotateCcw, title: t("{days}-day returns", { days: policies.returnDays }), body: t("If an item is faulty or not what you ordered"), to: "/returns" },
+    business?.regNo && { icon: BadgeCheck, title: t("Registered company"), body: t("SSM no. {no}", { no: business.regNo }), to: "/about" },
   ].filter(Boolean);
   return (
-    <section className="bg-card border-b" aria-label="Why you can order with confidence">
+    <section className="bg-card border-b" aria-label={t("Why you can order with confidence")}>
       <ul className="mx-auto grid max-w-6xl grid-cols-2 gap-x-6 gap-y-5 px-4 py-6 sm:grid-cols-3 lg:grid-flow-col lg:auto-cols-fr lg:grid-cols-none">
         {items.map(({ icon: Icon, title, body, to }) => {
           const content = (
@@ -238,21 +246,23 @@ function TrustStrip({ site }) {
 }
 
 function ShopByNeed() {
+  const t = useT();
+  const localHref = useLocalHref();
   return (
     <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
       {USE_CASES.map(({ icon: Icon, title, body, to }) => (
         <Link
           key={title}
-          to={to}
+          to={localHref(to)}
           className="group bg-card hover:border-brand-orange/50 focus-visible:ring-ring/50 flex flex-col rounded-xl border p-5 transition-all outline-none hover:-translate-y-0.5 hover:shadow-md focus-visible:ring-[3px]"
         >
           <span className="bg-brand-orange/10 text-brand-orange-deep group-hover:bg-brand-orange grid size-10 place-items-center rounded-lg transition-colors group-hover:text-white">
             <Icon className="size-5" />
           </span>
-          <span className="mt-4 leading-snug font-semibold">{title}</span>
-          <span className="text-muted-foreground mt-1.5 flex-1 text-sm leading-relaxed">{body}</span>
+          <span className="mt-4 leading-snug font-semibold">{t(title)}</span>
+          <span className="text-muted-foreground mt-1.5 flex-1 text-sm leading-relaxed">{t(body)}</span>
           <span className="text-brand-orange-deep mt-3 inline-flex items-center gap-1 text-sm font-semibold">
-            Browse <ArrowRight className="size-4 transition-transform group-hover:translate-x-0.5" />
+            {t("Browse")} <ArrowRight className="size-4 transition-transform group-hover:translate-x-0.5" />
           </span>
         </Link>
       ))}
@@ -274,28 +284,32 @@ function SectionHeading({ eyebrow, title, action }) {
 
 function Categories() {
   const { data, isPending, isError, refetch } = useQuery(categoriesQuery());
+  const lang = useLang();
+  const t = useT();
+  const localHref = useLocalHref();
   if (isError) return <ErrorState onRetry={() => refetch()} />;
   return (
     <div className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-4">
       {isPending
         ? Array.from({ length: 8 }, (_, i) => <Skeleton key={i} className="h-28 rounded-xl" />)
         : data
-            .filter((c) => c.productCount > 0 && c.slug)
+            // Trading robots have their own section (/trading-tools).
+            .filter((c) => c.productCount > 0 && c.slug && c.slug !== TRADING_CATEGORY)
             .map((c) => {
               const Icon = CATEGORY_ICONS[c.slug] ?? Package;
               return (
                 <Link
                   key={c.id}
-                  to={`/products?category=${c.slug}`}
+                  to={localHref(`/products?category=${c.slug}`)}
                   className="group bg-card hover:border-brand-orange/50 focus-visible:ring-ring/50 flex flex-col justify-between gap-4 rounded-xl border p-4 transition-all outline-none hover:-translate-y-0.5 hover:shadow-md focus-visible:ring-[3px]"
                 >
                   <span className="bg-primary/10 text-primary group-hover:bg-brand-orange grid size-11 place-items-center rounded-lg transition-colors group-hover:text-white">
                     <Icon className="size-5" />
                   </span>
                   <span>
-                    <span className="block text-sm leading-tight font-semibold">{c.name}</span>
+                    <span className="block text-sm leading-tight font-semibold">{categoryName(c, lang)}</span>
                     <span className="text-muted-foreground mt-1 flex items-center gap-1 text-xs">
-                      {c.productCount} products
+                      {t("{n} products", { n: c.productCount })}
                       <ArrowRight className="size-3 opacity-0 transition-opacity group-hover:opacity-100" />
                     </span>
                   </span>
@@ -319,6 +333,7 @@ function MoreBestSellers() {
 }
 
 function Perks() {
+  const t = useT();
   return (
     <div className="bg-muted/50 grid gap-px overflow-hidden rounded-2xl border sm:grid-cols-2 lg:grid-cols-4">
       {PERKS.map(({ icon: Icon, title, body }) => (
@@ -326,8 +341,8 @@ function Perks() {
           <span className="bg-brand-orange/10 text-brand-orange-deep grid size-10 place-items-center rounded-lg">
             <Icon className="size-5" />
           </span>
-          <p className="mt-4 font-semibold">{title}</p>
-          <p className="text-muted-foreground mt-1 text-sm">{body}</p>
+          <p className="mt-4 font-semibold">{t(title)}</p>
+          <p className="text-muted-foreground mt-1 text-sm">{t(body)}</p>
         </div>
       ))}
     </div>
@@ -335,15 +350,16 @@ function Perks() {
 }
 
 function BulkCta({ whatsapp, minQty }) {
+  const t = useT();
   return (
     <section className="mx-auto max-w-6xl px-4 pt-20">
       <div className="from-brand-blue to-brand-navy relative overflow-hidden rounded-3xl bg-gradient-to-br px-6 py-12 text-white sm:px-12">
         <div className="bg-brand-orange/40 absolute -top-16 -right-16 size-64 rounded-full blur-3xl" />
         <div className="relative flex flex-col gap-8 md:flex-row md:items-center md:justify-between">
           <div className="max-w-xl">
-            <h2 className="text-2xl font-bold tracking-tight sm:text-3xl">Buying {minQty}+ pieces for your business?</h2>
+            <h2 className="text-2xl font-bold tracking-tight sm:text-3xl">{t("Buying {n}+ pieces for your business?", { n: minQty })}</h2>
             <p className="mt-3 text-slate-200">
-              Tell us the chip, quantity and any printing or encoding you need. We'll reply with bulk pricing and lead time.
+              {t("Tell us the chip, quantity and any printing or encoding you need. We'll reply with bulk pricing and lead time.")}
             </p>
           </div>
           <div className="flex flex-wrap gap-3">
@@ -354,11 +370,11 @@ function BulkCta({ whatsapp, minQty }) {
                 rel="noreferrer"
                 className="bg-brand-orange hover:bg-brand-orange-deep inline-flex h-12 items-center gap-2 rounded-lg px-6 font-semibold text-white shadow-lg transition-colors"
               >
-                <MessageCircle className="size-4" /> WhatsApp us
+                <MessageCircle className="size-4" /> {t("WhatsApp us")}
               </a>
             )}
             <Link to="/contact" className="inline-flex h-12 items-center rounded-lg px-6 font-semibold ring-1 ring-white/40 transition-colors hover:bg-white/10">
-              Other ways to reach us
+              {t("Other ways to reach us")}
             </Link>
           </div>
         </div>
@@ -367,10 +383,14 @@ function BulkCta({ whatsapp, minQty }) {
   );
 }
 
+/** The home page, in English at / and in Bahasa Malaysia at /ms/. */
 export function HomePage() {
-  usePageMeta(HOME_TITLE, HOME_DESCRIPTION);
+  const lang = useLang();
+  const t = useT();
+  const meta = lang === "ms" ? MS_HOME_META : { title: HOME_TITLE, description: HOME_DESCRIPTION };
+  usePageMeta(meta.title, meta.description);
   const site = useSiteInfo();
-  const whatsapp = whatsappLink(site.whatsappNumber, "Hi WYR Technology, I'd like a bulk quote for: ");
+  const whatsapp = whatsappLink(site.whatsappNumber, t("Hi WYR Technology, I'd like a bulk quote for: "));
 
   return (
     <>
@@ -379,11 +399,11 @@ export function HomePage() {
 
       <section className="mx-auto max-w-6xl px-4 pt-14">
         <SectionHeading
-          eyebrow="Best sellers"
-          title="More products customers buy most"
+          eyebrow={t("Best sellers")}
+          title={t("More products customers buy most")}
           action={
             <Link to="/products" className="text-primary inline-flex shrink-0 items-center gap-1 text-sm font-semibold hover:underline">
-              View all <ArrowRight className="size-4" />
+              {t("View all")} <ArrowRight className="size-4" />
             </Link>
           }
         />
@@ -393,30 +413,30 @@ export function HomePage() {
       </section>
 
       <section className="mx-auto max-w-6xl px-4 pt-20">
-        <SectionHeading eyebrow="Shop by need" title="What do you need it for?" />
+        <SectionHeading eyebrow={t("Shop by need")} title={t("What do you need it for?")} />
         <div className="mt-8">
           <ShopByNeed />
         </div>
       </section>
 
       <section className="mx-auto max-w-6xl px-4 pt-20">
-        <SectionHeading eyebrow="Categories" title="Shop by category" />
+        <SectionHeading eyebrow={t("Categories")} title={t("Shop by category")} />
         <div className="mt-8">
           <Categories />
         </div>
       </section>
 
       <section className="mx-auto max-w-6xl px-4 pt-20">
-        <SectionHeading eyebrow="Why WYR" title="Local stock, real support" />
+        <SectionHeading eyebrow={t("Why WYR")} title={t("Local stock, real support")} />
         <div className="mt-8">
           <Perks />
         </div>
       </section>
 
       <section className="mx-auto max-w-6xl px-4 pt-20">
-        <SectionHeading eyebrow="Questions" title="Common questions about NFC, RFID and ordering" />
+        <SectionHeading eyebrow={t("Questions")} title={t("Common questions about NFC, RFID and ordering")} />
         <div className="mt-8">
-          <FaqList faqs={homeFaqs(site)} />
+          <FaqList faqs={homeFaqs(site, lang)} />
         </div>
       </section>
 

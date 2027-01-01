@@ -1,4 +1,5 @@
 import { Minus, Plus } from "lucide-react";
+import { useT } from "@/lib/i18n";
 import { cn } from "@/lib/utils";
 
 export function QtyStepper({
@@ -10,6 +11,7 @@ export function QtyStepper({
   size = "lg",
 }
 ) {
+  const t = useT();
   const set = (n) => onChange(Math.max(min, Math.min(max, Number.isFinite(n) ? Math.trunc(n) : min)));
   const btn = cn(
     "grid place-items-center text-muted-foreground hover:text-foreground disabled:opacity-40 outline-none focus-visible:ring-[3px] focus-visible:ring-ring/50",
@@ -17,7 +19,7 @@ export function QtyStepper({
   );
   return (
     <div className={cn("inline-flex items-center rounded-md border", disabled && "opacity-50")}>
-      <button type="button" className={btn} onClick={() => set(value - 1)} disabled={disabled || value <= min} aria-label="Decrease quantity">
+      <button type="button" className={btn} onClick={() => set(value - 1)} disabled={disabled || value <= min} aria-label={t("Decrease quantity")}>
         <Minus className="size-4" />
       </button>
       <input
@@ -32,9 +34,9 @@ export function QtyStepper({
           "w-12 bg-transparent text-center text-sm font-medium outline-none [appearance:textfield] [&::-webkit-inner-spin-button]:appearance-none",
           size === "lg" ? "h-11" : "h-8",
         )}
-        aria-label="Quantity"
+        aria-label={t("Quantity")}
       />
-      <button type="button" className={btn} onClick={() => set(value + 1)} disabled={disabled || value >= max} aria-label="Increase quantity">
+      <button type="button" className={btn} onClick={() => set(value + 1)} disabled={disabled || value >= max} aria-label={t("Increase quantity")}>
         <Plus className="size-4" />
       </button>
     </div>

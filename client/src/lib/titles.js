@@ -28,6 +28,9 @@ const CATEGORY_META = {
   },
 };
 
+export const TRADING_TITLE = "Trading Tools — MetaTrader EAs & Indicators | WYR";
+export const TRADING_DESCRIPTION = "Automated MetaTrader 4 & 5 Expert Advisors (EAs) and trading indicators from WYR. Instant digital delivery and setup support.";
+
 export function productTitle(name, category) {
   const full = `${name} · ${BRAND}`;
   if (full.length < MIN && category) return `${name} · ${category} · ${BRAND}`;

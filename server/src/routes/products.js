@@ -1,4 +1,5 @@
 import { Router } from "express";
+import { NOT_TRADING } from "../constants.js";
 import { prisma } from "../db.js";
 import { displayNameOf } from "../display-name.js";
 import { bulkQuote, priceLadder, quickQtys } from "../pricing.js";
@@ -178,9 +179,13 @@ function searchProducts(products, q) {
   return { matches, fuzzy };
 }
 
-/** The product list for a query string's parameters. Also used to server-render the shop pages (seo.js). */
+/**
+ * The product list for a query string's parameters. Also used to server-render the shop pages (seo.js).
+ * Trading robots are only listed when their category is asked for, or with includeTrading=1.
+ */
 export async function listProducts(query) {
   const category = firstString(query.category);
+  const includeTrading = firstString(query.includeTrading) === "1";
   const q = firstString(query.q).slice(0, 100);
   const page = positiveInt(query.page, 1);
   const pageSize = Math.min(positiveInt(query.pageSize, 24), MAX_PAGE_SIZE);
@@ -190,7 +195,7 @@ export async function listProducts(query) {
 
   const [pool, sold] = await Promise.all([
     prisma.product.findMany({
-      where: { isActive: true, ...(category && { category: { slug: category } }) },
+      where: { isActive: true, ...(category ? { category: { slug: category } } : !includeTrading && NOT_TRADING) },
       include: searchInclude,
       orderBy: [{ createdAt: "asc" }, { id: "asc" }],
       take: MAX_SEARCH_POOL,
@@ -252,7 +257,7 @@ export async function findProductDetail(slug) {
   };
 }
 
-// GET /api/products?category=<slug>&q=<search>&sort=relevance|popular|price_asc|price_desc|newest&page=1&pageSize=24
+// GET /api/products?category=<slug>&q=<search>&sort=relevance|popular|price_asc|price_desc|newest&page=1&pageSize=24&includeTrading=1
 productsRouter.get("/", async (req, res) => {
   res.json(await listProducts(req.query));
 });

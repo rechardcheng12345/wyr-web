@@ -68,6 +68,15 @@ export const REFUND_DAYS = 7;
 
 export const SYNC_STALE_HOURS = 24;
 
+/**
+ * The MetaTrader robots and indicators: sold on their own page, kept out of the home page and the NFC/RFID
+ * catalogue. Mirrored in client/src/lib/trading.js.
+ */
+export const TRADING_CATEGORY = "trading-ea-indicators";
+export const TRADING_PATH = "/trading-tools";
+/** Prisma filter for everything else. Spelled out because SQL's "not equal" also drops products without a category. */
+export const NOT_TRADING = { OR: [{ categoryId: null }, { category: { slug: null } }, { category: { slug: { not: TRADING_CATEGORY } } }] };
+
 /** Payment gateway charge on each paid website order, for the P&L: percent of the total plus a fixed RM. */
 export const GATEWAY_FEE_PCT = 0;
 export const GATEWAY_FEE_PER_ORDER = 0;

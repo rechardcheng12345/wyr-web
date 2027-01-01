@@ -1,7 +1,7 @@
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
-import { ChevronLeft, ChevronRight, Search, X } from "lucide-react";
+import { ArrowRight, ChevronLeft, ChevronRight, Search, X } from "lucide-react";
 import { useEffect, useState } from "react";
-import { Link, useSearchParams } from "react-router-dom";
+import { Link, Navigate, useSearchParams } from "react-router-dom";
 import { ErrorState } from "@/components/ErrorState";
 import { ProductCard, ProductCardSkeleton, ProductGrid } from "@/components/ProductCard";
 import { Button } from "@/components/ui/button";
@@ -11,9 +11,17 @@ import { CATEGORY_INTROS } from "@/lib/category-intros";
 import { categoriesQuery, listFilters, PAGE_SIZE, productListQuery, SORTS } from "@/lib/queries";
 import { usePageMeta, useSiteInfo, whatsappLink } from "@/lib/site";
 import { listDescription, listTitle } from "@/lib/titles";
+import { TRADING_CATEGORY, TRADING_PATH } from "@/lib/trading";
 import { cn } from "@/lib/utils";
 
 export function ProductsPage() {
+  const [params] = useSearchParams();
+  // The trading category has its own page; the server sends a 301 for the same address (seo.js).
+  if (params.get("category") === TRADING_CATEGORY) return <Navigate to={TRADING_PATH} replace />;
+  return <ProductList />;
+}
+
+function ProductList() {
   const [params, setParams] = useSearchParams();
   const filters = listFilters(params);
   const { category, q, page, sort } = filters;
@@ -112,7 +120,7 @@ export function ProductsPage() {
           All
         </CategoryChip>
         {categories.data
-          ?.filter((c) => c.productCount > 0 && c.slug)
+          ?.filter((c) => c.productCount > 0 && c.slug && c.slug !== TRADING_CATEGORY)
           .map((c) => (
             <CategoryChip key={c.id} active={c.slug === category} to={hrefFor({ category: c.slug, page: "" })}>
               {c.name}
@@ -180,6 +188,13 @@ export function ProductsPage() {
           </PageLink>
         </nav>
       )}
+
+      <p className="text-muted-foreground mt-14 border-t pt-6 text-center text-sm">
+        Looking for MetaTrader EAs & Indicators?{" "}
+        <Link to={TRADING_PATH} className="hover:text-foreground inline-flex items-center gap-1 font-medium underline underline-offset-4" data-testid="trading-tools-link">
+          Browse Trading Tools <ArrowRight className="size-3.5" />
+        </Link>
+      </p>
     </div>
   );
 }

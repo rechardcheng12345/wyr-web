@@ -1,5 +1,6 @@
 import { useEffect } from "react";
 import { useQuery } from "@tanstack/react-query";
+import { translator } from "@/lib/i18n";
 import { siteQuery } from "@/lib/queries";
 
 export const LOGO_SRC = "/images/wyr-logo-mark.png";
@@ -9,11 +10,12 @@ export function useSiteInfo() {
   return data ?? { whatsappNumber: null, bulkQuoteMinQty: 50, shopeeUrl: null, shipping: null, minOrderSubtotalRm: null, welcomeVoucher: null };
 }
 
-export function shippingText(shipping) {
+export function shippingText(shipping, lang = "en") {
   if (!shipping) return null;
+  const t = translator(lang);
   const rm = (v) => `RM${v.toFixed(2)}`;
-  if (shipping.westRm === shipping.eastRm) return `Shipping: ${rm(shipping.westRm)} flat rate anywhere in Malaysia`;
-  return `Shipping: ${rm(shipping.westRm)} West Malaysia / ${rm(shipping.eastRm)} East Malaysia`;
+  if (shipping.westRm === shipping.eastRm) return t("Shipping: {amount} flat rate anywhere in Malaysia", { amount: rm(shipping.westRm) });
+  return t("Shipping: {west} West Malaysia / {east} East Malaysia", { west: rm(shipping.westRm), east: rm(shipping.eastRm) });
 }
 
 const DEFAULT_TITLE = "WYR Technology · NFC & RFID hardware";

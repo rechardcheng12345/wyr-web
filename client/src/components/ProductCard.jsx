@@ -4,7 +4,8 @@ import { Link } from "react-router-dom";
 import { Badge } from "@/components/ui/badge";
 import { Card } from "@/components/ui/card";
 import { Skeleton } from "@/components/ui/skeleton";
-import { formatPrice, formatSold } from "@/lib/utils";
+import { categoryName, useLang, useLocalHref, useT } from "@/lib/i18n";
+import { formatPrice, soldCount } from "@/lib/utils";
 
 // Shopee's image CDN makes smaller WebP copies on request; the originals are up to 500 KB each.
 const SHOPEE_IMAGE = /^https:\/\/cf\.shopee\.com\.my\/file\/[\w-]+$/;
@@ -56,28 +57,31 @@ export function ProductImage({ src, alt, className, loading = "lazy", sizes = CA
 export function ProductCard({ product, heading: Heading = "h3" }) {
   const { slug, image, minPrice, maxPrice, inStock, category, variantCount } = product;
   const name = product.displayName ?? product.name;
+  const lang = useLang();
+  const t = useT();
+  const localHref = useLocalHref();
   return (
-    <Link to={`/products/${slug}`} className="group focus-visible:outline-none">
+    <Link to={localHref(`/products/${slug}`)} className="group focus-visible:outline-none">
       <Card className="h-full overflow-hidden transition-shadow group-hover:shadow-md group-focus-visible:ring-ring/50 group-focus-visible:ring-[3px]">
         <div className="relative aspect-square overflow-hidden">
           <ProductImage src={image} alt={name} className="size-full transition-transform duration-300 group-hover:scale-[1.03]" />
           {!inStock && (
             <Badge variant="muted" className="absolute top-2 left-2 bg-white/90" data-testid="oos-badge">
-              Out of stock
+              {t("Out of stock")}
             </Badge>
           )}
         </div>
         <div className="flex flex-1 flex-col gap-1.5 p-3">
-          {category?.name && <p className="text-muted-foreground text-xs">{category.name}</p>}
+          {category?.name && <p className="text-muted-foreground text-xs">{categoryName(category, lang)}</p>}
           <Heading className="line-clamp-2 text-sm leading-snug font-medium">{name}</Heading>
           <p className="mt-auto pt-1 text-base font-semibold">
-            {maxPrice != null && minPrice != null && maxPrice > minPrice && <span className="text-muted-foreground text-xs font-normal">from </span>}
+            {maxPrice != null && minPrice != null && maxPrice > minPrice && <span className="text-muted-foreground text-xs font-normal">{t("from ")}</span>}
             {formatPrice(minPrice)}
-            {variantCount > 1 && <span className="text-muted-foreground ml-1.5 text-xs font-normal">· {variantCount} options</span>}
+            {variantCount > 1 && <span className="text-muted-foreground ml-1.5 text-xs font-normal">· {t("{n} options", { n: variantCount })}</span>}
           </p>
           {product.sold > 0 && (
             <p className="text-muted-foreground text-xs" data-testid="sold-count">
-              {formatSold(product.sold)}
+              {t("{n} sold", { n: soldCount(product.sold) })}
             </p>
           )}
         </div>
