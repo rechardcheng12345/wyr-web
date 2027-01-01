@@ -43,7 +43,7 @@ export const WELCOME_VOUCHER_CODE = "WELCOME5";
 /** Company details and wording on quotations, invoices and delivery orders (editable on the admin Static page). */
 export const COMPANY_NAME = "WYR Technology";
 export const COMPANY_ADDRESS = "5-17 Setapak Green Condominium\nJalan Semarak Api off Jalan Gombak\n53000, Setapak,";
-export const COMPANY_PHONE = "0125978873";
+export const COMPANY_PHONE = "+60125978873";
 export const COMPANY_EMAIL = "alancheng8873@gmail.com";
 export const BANK_INFO = "Maybank 512866195920";
 export const DOCUMENT_PREPARED_BY = "Alan Cheng";

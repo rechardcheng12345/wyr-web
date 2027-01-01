@@ -1,5 +1,5 @@
 // Checks the search titles and descriptions, the category intros, the privacy wording, the sitemap and its dates,
-// the 301 redirects, the separate Trading Tools section and the Bahasa Malaysia (/ms/) pages.
+// the phone number's format, the 301 redirects, the separate Trading Tools section and the Bahasa Malaysia (/ms/) pages.
 // No database: Prisma's models are replaced with made-up rows, and DB_HOST points at nothing in case one isn't.
 //
 // Usage: node _handoff/seo-check.mjs      (run `npm run build -w client` first, for client/dist-ssr)
@@ -182,6 +182,19 @@ await check("sitemap: dates per product, newest per category, newest overall for
   for (const [url, date] of Object.entries(expected)) {
     assert.ok(url in dates, url);
     assert.equal(dates[url], date, url);
+  }
+});
+
+await check("phone number: international format in the text, tel: links and JSON-LD; WhatsApp links keep digits only", async () => {
+  for (const url of ["/", "/contact", "/ms/"]) {
+    const p = await page(url);
+    assert.ok(p.body.replace(/<!-- -->/g, "").includes(">+60125978873<"), `${url}: not shown`);
+    const tel = p.links.filter((l) => l.startsWith("tel:"));
+    assert.ok(tel.length && tel.every((l) => l === "tel:+60125978873"), `${url}: ${tel}`);
+    assert.equal(p.jsonLd.find((d) => d["@type"] === "OnlineStore")?.contactPoint.telephone, "+60125978873", url);
+    assert.doesNotMatch(p.html, /(?<!6)0125978873/, `${url}: local format`);
+    const whatsapp = p.links.filter((l) => l.includes("wa.me"));
+    assert.ok(whatsapp.length && whatsapp.every((l) => /^https:\/\/wa\.me\/60125978873(\?|$)/.test(l)), `${url}: ${whatsapp}`);
   }
 });
 

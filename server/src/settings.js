@@ -384,7 +384,7 @@ export const SETTINGS = [
     key: "company_phone",
     group: "Documents (quotation, invoice, DO)",
     label: "Phone",
-    help: "As printed on documents, e.g. 012-597 8873. Also shown on the website (Contact, footer, policies).",
+    help: "As printed on documents, with country code, e.g. +60125978873. Also shown on the website (Contact, footer, policies).",
     type: "text",
     defaultValue: COMPANY_PHONE,
     parse: text(40),
