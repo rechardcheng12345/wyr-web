@@ -390,5 +390,26 @@ await check("sitemap: all 15 Malay pages, each with its date", async () => {
   assert.deepEqual(ms.map(([u]) => u).sort(), pairs.map(([, m]) => m).sort());
   for (const [en, m] of pairs) assert.ok(dates[m] && dates[m] === dates[en], m);
 });
+
+// ---------------------------------------------------------------------------
+// llms.txt
+
+await check("llms.txt: every product and Malay page in the sitemap once, contacts, trading tools last on their own", async () => {
+  const txt = await call(seo.llms, "/llms.txt");
+  const linksIn = (s) => [...s.matchAll(/\]\(https:\/\/shop\.test(.*?)\)/g)].map((m) => m[1]);
+  const all = linksIn(txt);
+  assert.equal(new Set(all).size, all.length, "a page is listed twice");
+  const listed = (urls) => urls.filter((u) => /^\/(ms\/|products\/)/.test(u)).sort();
+  assert.deepEqual(listed(all), listed(Object.keys(await sitemapDates())));
+  const sections = Object.fromEntries(txt.split(/^## /m).slice(1).map((s) => [s.slice(0, s.indexOf("\n")), s]));
+  assert.deepEqual(linksIn(sections["Bahasa Malaysia pages"]).sort(), pairs.map(([, ms]) => ms).sort());
+  assert.deepEqual(linksIn(sections["More products"]), ["/products/no-category"]);
+  assert.ok(linksIn(sections["NFC Tags & Stickers"]).includes("/products/a"));
+  assert.equal(Object.keys(sections).at(-1), "Trading Tools");
+  assert.deepEqual(linksIn(sections["Trading Tools"]), ["/trading-tools", "/products/ea-one", "/products/ea-two"]);
+  assert.doesNotMatch(txt.slice(0, txt.indexOf("## Trading Tools")), /trading|\/ea-/i);
+  for (const part of ["- Phone: +60125978873\n", "- WhatsApp: https://wa.me/60125978873\n", "https://shop.test/contact?topic=bulk\n", "- Shipping: RM", "- Returns: ", "- Payment: ", "- Hours: ", "(https://shop.test/products/a): from RM4.00\n"]) assert.ok(txt.includes(part), part);
+  assert.doesNotMatch(txt, /undefined|null|NaN/);
+});
 console.log(failures ? `\n${failures} failed` : "\nAll passed");
 process.exit(failures ? 1 : 0);

@@ -131,6 +131,20 @@ function withQuery(target, req, drop = []) {
   return query ? `${target}?${query}` : target;
 }
 
+// What sitemap.xml and llms.txt list. Both start from the products, not the categories, so one without a
+// category (as new BigSeller items can be) is in both.
+const LISTED_PRODUCTS = { isActive: true, slug: { not: null } };
+const LISTED_CATEGORIES = { slug: { not: null }, products: { some: { isActive: true } } };
+
+/** The Bahasa Malaysia pages that are up, given the listed products and categories: the home page, categories, then products. */
+function msPagesOf(products, categories) {
+  return [
+    { path: MS_HOME, ...MS_HOME_META },
+    ...MS_CATEGORY_SLUGS.filter((slug) => categories.some((c) => c.slug === slug)).map((slug) => ({ path: `/ms/${slug}`, category: slug, ...MS_CATEGORIES[slug] })),
+    ...products.filter((p) => MS_PRODUCT_SLUGS.includes(p.slug)).map((p) => ({ path: `/ms/products/${p.slug}`, product: p, ...MS_PRODUCTS[p.slug] })),
+  ];
+}
+
 /** Where an old or duplicate address permanently moved to, or null. */
 function movedTo(req) {
   const p = pagePath(req);
@@ -412,8 +426,8 @@ export function createSeo(clientDist) {
     try {
       const origin = siteOrigin(req);
       const [products, categories, total] = await Promise.all([
-        prisma.product.findMany({ where: { isActive: true, slug: { not: null } }, select: { slug: true, categoryId: true, createdAt: true }, orderBy: { id: "asc" } }),
-        prisma.category.findMany({ where: { slug: { not: null }, products: { some: { isActive: true } } }, select: { id: true, slug: true, _count: { select: { products: { where: { isActive: true } } } } }, orderBy: { id: "asc" } }),
+        prisma.product.findMany({ where: LISTED_PRODUCTS, select: { slug: true, categoryId: true, createdAt: true }, orderBy: { id: "asc" } }),
+        prisma.category.findMany({ where: LISTED_CATEGORIES, select: { id: true, slug: true, _count: { select: { products: { where: { isActive: true } } } } }, orderBy: { id: "asc" } }),
         prisma.product.count({ where: { isActive: true, ...NOT_TRADING } }),
       ]);
       // Lists longer than one page: ?page=2 and up, the pages the Next links lead to.
@@ -428,11 +442,7 @@ export function createSeo(clientDist) {
       };
       const trading = new Set(inCategory(TRADING_CATEGORY));
       const latest = newest(products.filter((p) => !trading.has(p)));
-      const msPages = [
-        entry(`${origin}${MS_HOME}`, latest),
-        ...MS_CATEGORY_SLUGS.filter((slug) => categories.some((c) => c.slug === slug)).map((slug) => entry(`${origin}/ms/${slug}`, newest(inCategory(slug)))),
-        ...products.filter((p) => MS_PRODUCT_SLUGS.includes(p.slug)).map((p) => entry(`${origin}/ms/products/${p.slug}`, p.createdAt)),
-      ];
+      const msPages = msPagesOf(products, categories).map((m) => entry(`${origin}${m.path}`, m.product ? m.product.createdAt : m.category ? newest(inCategory(m.category)) : latest));
       const urls = [
         ...Object.keys(STATIC_PAGES).map((p) => entry(`${origin}${p}`, p === TRADING_PATH ? newest([...trading]) : latest)),
         ...morePages(`${origin}/products`, total).map((u) => entry(u, latest)),
@@ -458,33 +468,36 @@ export function createSeo(clientDist) {
     }
   }
 
-  // llmstxt.org: who the shop is, its terms and a link to every category and product.
+  // llmstxt.org: who the shop is, its terms and contacts, and a link to every category and product in sitemap.xml.
   async function llms(req, res, next) {
     try {
       const origin = siteOrigin(req);
-      const [site, categories] = await Promise.all([
+      const [site, products, categories] = await Promise.all([
         siteInfo(),
-        prisma.category.findMany({
-          where: { slug: { not: null }, products: { some: { isActive: true } } },
-          include: {
-            products: {
-              where: { isActive: true, slug: { not: null } },
-              select: { name: true, displayName: true, slug: true, variants: { select: { price: true, specialPrice: true } } },
-              orderBy: { id: "asc" },
-            },
-          },
+        prisma.product.findMany({
+          where: LISTED_PRODUCTS,
+          select: { name: true, displayName: true, slug: true, categoryId: true, variants: { select: { price: true, specialPrice: true } } },
           orderBy: { id: "asc" },
         }),
+        prisma.category.findMany({ where: LISTED_CATEGORIES, select: { id: true, name: true, slug: true }, orderBy: { id: "asc" } }),
       ]);
       const rm = (v) => `RM${v.toFixed(2)}`;
       const line = (t) => String(t ?? "").replace(/[[\]]/g, "").replace(/\s+/g, " ").trim();
       const { shipping, policies, business } = site;
       const fee = shipping.westRm === shipping.eastRm ? `${rm(shipping.westRm)} per order anywhere in Malaysia` : `${rm(shipping.westRm)} per order to Peninsular Malaysia, ${rm(shipping.eastRm)} to Sabah, Sarawak and Labuan`;
-      const page = (path, note) => `- [${line(STATIC_PAGES[path].title.replace(/ · WYR Technology$/, ""))}](${origin}${path}): ${note ?? STATIC_PAGES[path].description}`;
+      const link = (title, path, note) => `- [${line(title.replace(/ (?:· WYR Technology|\| WYR)$/, ""))}](${origin}${path})${note ? `: ${note}` : ""}`;
+      const page = (path) => link(STATIC_PAGES[path].title, path, STATIC_PAGES[path].description);
       const productLine = (p) => {
-        const prices = p.variants.map((v) => v.specialPrice ?? v.price).filter((v) => v != null).map(Number);
-        return `- [${line(displayNameOf(p))}](${origin}/products/${encodeURIComponent(p.slug)})${prices.length ? `: from ${rm(Math.min(...prices))}` : ""}`;
+        const prices = p.variants.map((v) => v.specialPrice ?? v.price).filter((v) => v != null).map((v) => v.toNumber());
+        return link(displayNameOf(p), `/products/${encodeURIComponent(p.slug)}`, prices.length ? `from ${rm(Math.min(...prices))}` : "");
       };
+      const trading = categories.find((c) => c.slug === TRADING_CATEGORY);
+      const shopCategories = categories.filter((c) => c !== trading && c.name);
+      const productsIn = (c) => products.filter((p) => p.categoryId === c.id);
+      // Whatever the other sections don't cover, so every product is listed once.
+      const covered = new Set([...shopCategories, ...(trading ? [trading] : [])].map((c) => c.id));
+      const uncategorised = products.filter((p) => !covered.has(p.categoryId));
+      const section = (title, lines) => ["", `## ${line(title)}`, "", ...lines];
       const body = [
         `# ${SITE_NAME}`,
         "",
@@ -493,19 +506,17 @@ export function createSeo(clientDist) {
         `- Shipping: ${fee}${shipping.freeThresholdRm != null ? `, free for orders of ${rm(shipping.freeThresholdRm)} or more` : ""}.`,
         `- Returns: ${policies.returnDays} days for faulty, damaged or wrong items.`,
         "- Payment: FPX online banking through ToyyibPay.",
-        `- Bulk orders of ${site.bulkQuoteMinQty} pieces or more, custom printing and encoding: ask for a quote on the contact page.`,
+        `- Bulk and business orders (${site.bulkQuoteMinQty} pieces or more, custom printing and encoding): use the bulk / business order box on any physical product page, which has a WhatsApp button and a link to the quote form, or go straight to the form at ${origin}/contact?topic=bulk`,
+        ...(business.phone ? [`- Phone: ${line(business.phone)}`] : []),
+        ...(site.whatsappNumber ? [`- WhatsApp: https://wa.me/${site.whatsappNumber}`] : []),
         ...(business.hours ? [`- Hours: ${line(business.hours)}`] : []),
-        "",
-        "## Main pages",
-        "",
-        ...["/products", "/about", "/contact", "/shipping", "/returns", "/eink-converter", TRADING_PATH].map((p) => page(p)),
-        `- [Bahasa Malaysia](${origin}${MS_HOME}): ${MS_HOME_META.description}`,
-        ...categories.flatMap((c) => ["", `## ${line(c.name)}`, "", `- [All ${line(c.name)}](${origin}${c.slug === TRADING_CATEGORY ? TRADING_PATH : `/products?category=${encodeURIComponent(c.slug)}`})`, ...c.products.map(productLine)]),
-        "",
-        "## Optional",
-        "",
-        page("/privacy"),
-        page("/terms"),
+        ...section("Main pages", ["/products", "/about", "/contact", "/shipping", "/returns", "/eink-converter"].map(page)),
+        ...section("Bahasa Malaysia pages", msPagesOf(products, categories).map((m) => link(m.title, m.path, m.description))),
+        ...shopCategories.flatMap((c) => section(c.name, [link(`All ${c.name}`, `/products?category=${encodeURIComponent(c.slug)}`), ...productsIn(c).map(productLine)])),
+        ...(uncategorised.length ? section("More products", uncategorised.map(productLine)) : []),
+        ...section("Optional", ["/privacy", "/terms"].map(page)),
+        // Last and on its own: downloads for MetaTrader, not part of the NFC and RFID range above.
+        ...(trading ? section(STATIC_PAGES[TRADING_PATH].name, ["Digital products for MetaTrader, separate from the NFC and RFID products above.", "", page(TRADING_PATH), ...productsIn(trading).map(productLine)]) : []),
         "",
       ].join("\n");
       res.type("text/plain").set("Cache-Control", "public, max-age=3600").send(body);
