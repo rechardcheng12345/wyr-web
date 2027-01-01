@@ -141,16 +141,31 @@ function FooterColumn({ title, children }) {
   );
 }
 
-function FooterLink({ to, href, children }) {
+function FooterLink({ to, href, children, ...props }) {
   const className = "w-fit text-sm transition-colors hover:text-white";
   return href ? (
     <a href={href} target="_blank" rel="noreferrer" className={className}>
       {children}
     </a>
   ) : (
-    <Link to={to} className={className}>
+    <Link to={to} className={className} {...props}>
       {children}
     </Link>
+  );
+}
+
+/** This page in the other language, or that language's home page: the same targets as LanguageSwitcher, spelled out. */
+function FooterLanguageLink() {
+  const { pathname, search } = useLocation();
+  const lang = useLang();
+  const other =
+    lang === "ms"
+      ? { code: "en", name: "English", to: enPathFor(pathname) }
+      : { code: "ms", name: "Bahasa Malaysia", to: msPathFor(pathname + search) ?? MS_HOME };
+  return (
+    <FooterLink to={other.to} lang={other.code} hrefLang={other.code} data-testid="footer-language">
+      {other.name}
+    </FooterLink>
   );
 }
 
@@ -270,6 +285,7 @@ export function Layout() {
             <FooterLink to="/contact">{t("Contact us")}</FooterLink>
             <FooterLink to="/account/orders">{t("My account")}</FooterLink>
             {site.shopeeUrl && <FooterLink href={site.shopeeUrl}>{t("Shopee store")}</FooterLink>}
+            <FooterLanguageLink />
           </FooterColumn>
           <FooterColumn title={t("Customer care")}>
             <FooterLink to="/track">{t("Track order")}</FooterLink>
