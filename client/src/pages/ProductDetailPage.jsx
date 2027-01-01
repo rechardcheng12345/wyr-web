@@ -1,6 +1,6 @@
 import { useQuery } from "@tanstack/react-query";
 import { ChevronRight, MessageCircle, RotateCcw, ShoppingCart, Truck } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, useParams, useSearchParams } from "react-router-dom";
 import { ErrorState } from "@/components/ErrorState";
 import { FaqList } from "@/components/FaqList";
@@ -10,6 +10,7 @@ import { QtyStepper } from "@/components/QtyStepper";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
+import { trackAddToCart, trackViewItem } from "@/lib/analytics";
 import { ApiError } from "@/lib/api";
 import { useCart } from "@/lib/cart";
 import { hourText } from "@/lib/policy-text";
@@ -63,6 +64,20 @@ function ProductView({ product }) {
   );
 
   const variant = product.variants.find((v) => v.id === variantId) ?? null;
+
+  // Once per product load (this view is keyed by product), not again when another option is picked.
+  const viewTracked = useRef(false);
+  useEffect(() => {
+    if (viewTracked.current) return;
+    viewTracked.current = true;
+    trackViewItem({
+      sku: variant?.sku ?? product.parentSku ?? product.variants[0]?.sku,
+      name,
+      variant: variant?.name,
+      price: variant?.tiers[0]?.unitPrice ?? product.minPrice,
+      qty: 1,
+    });
+  }, [product, variant, name]);
 
   function selectVariant(v) {
     if (!isVariantPurchasable(v)) return;
@@ -195,7 +210,7 @@ function ProductView({ product }) {
             </section>
           )}
 
-          <MarketplaceStrip links={product.marketplaces} welcomeVoucher={site.welcomeVoucher} />
+          <MarketplaceStrip links={product.marketplaces} itemName={name} welcomeVoucher={site.welcomeVoucher} />
         </div>
       </div>
 
@@ -262,6 +277,7 @@ function AddToCart({ product, variant, image }) {
       },
       clampedQty,
     );
+    if (n > 0) trackAddToCart({ sku: variant.sku, name: product.displayName ?? product.name, variant: variant.name, price: tierFor(tiers, inCart + n)?.unitPrice ?? basePrice, qty: n });
     setAdded(n);
     setQty(minQty);
   }

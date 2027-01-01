@@ -7,6 +7,7 @@ import { ProductCard, ProductCardSkeleton, ProductGrid } from "@/components/Prod
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { fetchProducts } from "@/lib/api";
+import { CATEGORY_INTROS } from "@/lib/category-intros";
 import { categoriesQuery, listFilters, PAGE_SIZE, productListQuery, SORTS } from "@/lib/queries";
 import { usePageMeta, useSiteInfo, whatsappLink } from "@/lib/site";
 import { listDescription, listTitle } from "@/lib/titles";
@@ -56,7 +57,8 @@ export function ProductsPage() {
 
   const popularInStock = (popular.data?.items ?? []).filter((p) => p.inStock).slice(0, 4);
   const activeCategory = categories.data?.find((c) => c.slug === category);
-  usePageMeta(listTitle(activeCategory?.name, page), listDescription(activeCategory?.name, page));
+  usePageMeta(listTitle(activeCategory, page), listDescription(activeCategory, page));
+  const intro = page === 1 && !q ? CATEGORY_INTROS[activeCategory?.slug] : null;
   const totalPages = products.data ? Math.max(1, Math.ceil(products.data.total / PAGE_SIZE)) : 1;
 
   return (
@@ -98,6 +100,12 @@ export function ProductsPage() {
         </div>
         </div>
       </div>
+
+      {intro && (
+        <p className="text-muted-foreground mt-5 max-w-3xl leading-relaxed" data-testid="category-intro">
+          {intro}
+        </p>
+      )}
 
       <nav className="mt-6 flex flex-wrap gap-2" aria-label="Filter by category">
         <CategoryChip active={!category} to={hrefFor({ category: "", page: "" })}>

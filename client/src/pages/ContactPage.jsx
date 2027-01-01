@@ -2,6 +2,7 @@ import { Building2, ExternalLink, MessageCircle, Send, ShoppingBag } from "lucid
 import { useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { trackWhatsappLead } from "@/lib/analytics";
 import { usePageMeta, useSiteInfo, whatsappLink } from "@/lib/site";
 import { BusinessDetails } from "@/pages/PolicyPages";
 
@@ -24,7 +25,9 @@ export function ContactPage() {
       form.message.trim(),
     ];
     const url = whatsappLink(site.whatsappNumber, lines.join("\n"));
-    if (url) window.open(url, "_blank", "noopener");
+    if (!url) return;
+    trackWhatsappLead(); // Not a link, so the click listener in Layout doesn't see it.
+    window.open(url, "_blank", "noopener");
   }
 
   const fieldClass =

@@ -7,6 +7,7 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { useCustomer } from "@/lib/account";
+import { trackPurchase } from "@/lib/analytics";
 import { ApiError } from "@/lib/api";
 import { fetchOrder, orderInvoiceUrl, recallOrderEmail, rememberOrderEmail, retryPayment } from "@/lib/checkout";
 import { formatDateTime, trackingUrl } from "@/lib/orderStatus";
@@ -68,6 +69,10 @@ function OrderView({ orderNo, email, loggedIn, onWrongEmail }) {
     queryFn: () => fetchOrder(orderNo, email),
     refetchInterval: (q) => (q.state.data?.status === "pending_payment" && pollWindowOpen ? POLL_MS : false),
   });
+
+  useEffect(() => {
+    if (order) trackPurchase(order);
+  }, [order]);
 
   if (isError) {
     if (error instanceof ApiError && error.status === 404) {
@@ -299,11 +304,10 @@ function OrderDetails({ order }) {
           </div>
         </dl>
         {order.paidAt && INVOICED.includes(order.status) && (
-          <Button asChild variant="outline" className="mt-4 w-full sm:w-auto">
-            <a href={orderInvoiceUrl(order.orderNo, order.email)} download data-testid="download-invoice">
-              <Download />
-              Download invoice (PDF)
-            </a>
+          // Not a link: the address holds the buyer's email, and Google Analytics records the address of clicked file links.
+          <Button variant="outline" className="mt-4 w-full sm:w-auto" onClick={() => window.location.assign(orderInvoiceUrl(order.orderNo, order.email))} data-testid="download-invoice">
+            <Download />
+            Download invoice (PDF)
           </Button>
         )}
         {order.note && (

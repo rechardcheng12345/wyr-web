@@ -5,6 +5,7 @@ import { ErrorBoundary } from "@/components/ErrorBoundary";
 import { AnnouncementBar } from "@/components/PromoBanners";
 import { Input } from "@/components/ui/input";
 import { useCustomer } from "@/lib/account";
+import { listenForOutboundClicks } from "@/lib/analytics";
 import { useCart } from "@/lib/cart";
 import { LOGO_SRC, useSiteInfo, whatsappLink } from "@/lib/site";
 import { legalName, POLICY_LINKS, telHref } from "@/pages/PolicyPages";
@@ -117,6 +118,7 @@ export function Layout() {
   const whatsapp = whatsappLink(site.whatsappNumber, "Hi WYR Technology, I have a question.");
   const [menuOpen, setMenuOpen] = useState(false);
   useEffect(() => setMenuOpen(false), [pathname]);
+  useEffect(() => listenForOutboundClicks(), []);
   // Not on the first page: a server-rendered page can already be scrolled before this runs.
   // Braces matter: newer Chrome returns a Promise from scrollTo, and React would call it as the cleanup.
   const shownPath = useRef(pathname);

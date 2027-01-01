@@ -9,6 +9,7 @@ import { usePageMeta, useSiteInfo, whatsappLink } from "@/lib/site";
 // the same values server/src/merchant.js gives Google, so the pages and Google never disagree.
 
 const UPDATED = "11 November 2026";
+const PRIVACY_UPDATED = "1 January 2027";
 
 /** "WYR Technology (202403123456)" when a registration number is set. */
 export function legalName(business) {
@@ -67,7 +68,7 @@ export function BusinessDetails({ className = "" }) {
   );
 }
 
-function PolicyPage({ eyebrow, title, intro, metaTitle, metaDescription, children }) {
+function PolicyPage({ eyebrow, title, intro, metaTitle, metaDescription, updated = UPDATED, children }) {
   usePageMeta(metaTitle, metaDescription);
   return (
     <>
@@ -82,7 +83,7 @@ function PolicyPage({ eyebrow, title, intro, metaTitle, metaDescription, childre
       <div className="mx-auto grid max-w-6xl gap-10 px-4 pt-12 lg:grid-cols-[minmax(0,1fr)_18rem]">
         <article className="min-w-0 space-y-10">
           {children}
-          <p className="text-muted-foreground border-t pt-6 text-xs">Last updated {UPDATED}.</p>
+          <p className="text-muted-foreground border-t pt-6 text-xs">Last updated {updated}.</p>
         </article>
         <aside className="h-fit lg:sticky lg:top-24">
           <div className="bg-card rounded-2xl border p-6">
@@ -292,6 +293,7 @@ export function PrivacyPolicyPage() {
       intro="What personal data we collect when you shop with us, why, and what you can ask us to do with it."
       metaTitle="Privacy policy · WYR Technology"
       metaDescription="What personal data WYR Technology collects, how it is used and your rights under Malaysia's PDPA."
+      updated={PRIVACY_UPDATED}
     >
       <Section title="Who we are">
         <p>
@@ -330,14 +332,19 @@ export function PrivacyPolicyPage() {
           <li>courier companies, to deliver your parcel (name, phone and address),</li>
           <li>ToyyibPay, to take your payment,</li>
           <li>the services we use to host this website and manage orders and stock,</li>
-          <li>Google Analytics, to count visits and see which pages are popular (it doesn't receive your name, address or payment details).</li>
+          <li>Google Analytics, to count visits and see which pages, products and links lead to orders.</li>
         </ul>
+        <p>
+          Google Analytics receives the pages and products you view, what you add to your cart and take to checkout, and when you click through to WhatsApp or to our
+          marketplace listings (such as Shopee and Lazada). When an order is paid, it also receives the order number, the items, the shipping fee and the order total. We never
+          send it your name, email, phone number or address, or your payment details.
+        </p>
         <p>We may also share data when the law requires it, for example with government authorities.</p>
       </Section>
       <Section title="Cookies and browser storage">
         <p>
           We use a small number of cookies and browser storage to keep you logged in and to remember your cart. We also use Google Analytics cookies to
-          measure how many people visit the site and which pages they view. We don't use advertising cookies. You can block or delete cookies in your browser
+          measure how many people visit the site, which pages and products they view, and which visits lead to an order. We don't use advertising cookies. You can block or delete cookies in your browser
           settings, or install Google's{" "}
           <a href="https://tools.google.com/dlpage/gaoptout" target="_blank" rel="noopener noreferrer">
             Analytics opt-out add-on

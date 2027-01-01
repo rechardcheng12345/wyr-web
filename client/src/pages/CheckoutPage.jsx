@@ -1,13 +1,14 @@
 import { useMutation } from "@tanstack/react-query";
 import { Lock } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, Navigate } from "react-router-dom";
 import { ProductImage } from "@/components/ProductCard";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useCustomer } from "@/lib/account";
+import { trackBeginCheckout } from "@/lib/analytics";
 import { ApiError } from "@/lib/api";
-import { useCart } from "@/lib/cart";
+import { itemUnitPrice, useCart } from "@/lib/cart";
 import { cents, checkVoucher, MALAYSIAN_STATES, placeOrder, rememberOrderEmail } from "@/lib/checkout";
 import { cn, formatPrice } from "@/lib/utils";
 import { lineProblem, linePricing, minimumOrderMessage, quoteIsCurrent, useCartQuote, VirtualBadge } from "./CartPage";
@@ -82,6 +83,13 @@ export function CheckoutPage() {
       }
     },
   });
+
+  const checkoutTracked = useRef(false);
+  useEffect(() => {
+    if (checkoutTracked.current || cart.items.length === 0) return;
+    checkoutTracked.current = true;
+    trackBeginCheckout(cart.items.map((i) => ({ sku: i.sku, name: i.productName, variant: i.variantName, price: itemUnitPrice(i), qty: i.qty })));
+  }, [cart.items]);
 
   // After a successful order the cart is cleared while we redirect to the payment page; don't flash "empty".
   if (cart.items.length === 0 && !order.isSuccess) return <Navigate to="/cart" replace />;

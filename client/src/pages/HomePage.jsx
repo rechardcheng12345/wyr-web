@@ -33,7 +33,8 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { homeFaqs } from "@/lib/faq";
 import { hourText } from "@/lib/policy-text";
 import { BEST_SELLER_COUNT, bestSellersQuery, categoriesQuery } from "@/lib/queries";
-import { useSiteInfo, whatsappLink } from "@/lib/site";
+import { usePageMeta, useSiteInfo, whatsappLink } from "@/lib/site";
+import { HOME_DESCRIPTION, HOME_TITLE } from "@/lib/titles";
 import { formatPrice, formatSold } from "@/lib/utils";
 
 const CATEGORY_ICONS = {
@@ -367,6 +368,7 @@ function BulkCta({ whatsapp, minQty }) {
 }
 
 export function HomePage() {
+  usePageMeta(HOME_TITLE, HOME_DESCRIPTION);
   const site = useSiteInfo();
   const whatsapp = whatsappLink(site.whatsappNumber, "Hi WYR Technology, I'd like a bulk quote for: ");
 
