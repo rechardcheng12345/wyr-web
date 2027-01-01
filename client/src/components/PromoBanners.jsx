@@ -1,6 +1,7 @@
 import { ArrowRight, BadgePercent, PackageCheck, Truck } from "lucide-react";
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
+import { useLang, useT, voucherText } from "@/lib/i18n";
 import { useSiteInfo } from "@/lib/site";
 import { cn } from "@/lib/utils";
 
@@ -12,6 +13,8 @@ function rm(value) {
 
 function useAnnouncements() {
   const site = useSiteInfo();
+  const lang = useLang();
+  const t = useT();
   const messages = [];
   const free = site.shipping?.freeThresholdRm;
   if (free != null) {
@@ -19,11 +22,11 @@ function useAnnouncements() {
       icon: Truck,
       text: (
         <>
-          <strong className="font-semibold">Free shipping</strong> on orders {rm(free)} and above
+          <strong className="font-semibold">{t("Free shipping")}</strong> {t("on orders {amount} and above", { amount: rm(free) })}
         </>
       ),
       to: "/products",
-      cta: "Shop now",
+      cta: t("Shop now"),
     });
   }
   if (site.welcomeVoucher) {
@@ -31,8 +34,8 @@ function useAnnouncements() {
       icon: BadgePercent,
       text: (
         <>
-          New here? Use code <strong className="rounded bg-white/20 px-1.5 py-0.5 font-mono font-semibold tracking-wide">{site.welcomeVoucher.code}</strong> for{" "}
-          {site.welcomeVoucher.description}
+          {t("New here? Use code")} <strong className="rounded bg-white/20 px-1.5 py-0.5 font-mono font-semibold tracking-wide">{site.welcomeVoucher.code}</strong> {t("for")}{" "}
+          {voucherText(site.welcomeVoucher.description, lang)}
         </>
       ),
     });
@@ -41,8 +44,9 @@ function useAnnouncements() {
     icon: PackageCheck,
     text: (
       <>
-        <strong className="font-semibold">Ready stock</strong>, dispatched the next working day
-        {site.shipping && site.shipping.westRm === site.shipping.eastRm && <> · flat {rm(site.shipping.westRm)} delivery</>}
+        <strong className="font-semibold">{t("Ready stock")}</strong>
+        {t(", dispatched the next working day")}
+        {site.shipping && site.shipping.westRm === site.shipping.eastRm && <> · {t("flat {amount} delivery", { amount: rm(site.shipping.westRm) })}</>}
       </>
     ),
   });

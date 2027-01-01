@@ -13,12 +13,14 @@ import { CheckoutReturnPage } from "@/pages/CheckoutReturnPage";
 import { ContactPage } from "@/pages/ContactPage";
 import { EinkConverterPage } from "@/pages/EinkConverterPage";
 import { HomePage } from "@/pages/HomePage";
+import { MsCategoryPage } from "@/pages/MsCategoryPage";
 import { NotFoundPage } from "@/pages/NotFoundPage";
 import { OrderPage } from "@/pages/OrderPage";
 import { PrivacyPolicyPage, ReturnsPolicyPage, ShippingPolicyPage, TermsPage } from "@/pages/PolicyPages";
-import { ProductDetailPage } from "@/pages/ProductDetailPage";
+import { MsProductDetailPage, ProductDetailPage } from "@/pages/ProductDetailPage";
 import { ProductsPage } from "@/pages/ProductsPage";
 import { TrackOrderPage } from "@/pages/TrackOrderPage";
+import { TradingToolsPage } from "@/pages/TradingToolsPage";
 
 // The admin is never server-rendered, so it stays out of the server bundle.
 const AdminApp = import.meta.env.SSR ? () => null : lazy(() => import("@/admin/AdminApp"));
@@ -40,6 +42,11 @@ export function App() {
           <Route index element={<HomePage />} />
           <Route path="products" element={<ProductsPage />} />
           <Route path="products/:slug" element={<ProductDetailPage />} />
+          <Route path="trading-tools" element={<TradingToolsPage />} />
+          {/* Bahasa Malaysia: only the pages listed in lib/locales.js */}
+          <Route path="ms" element={<HomePage />} />
+          <Route path="ms/:category" element={<MsCategoryPage />} />
+          <Route path="ms/products/:slug" element={<MsProductDetailPage />} />
           <Route path="about" element={<AboutPage />} />
           <Route path="contact" element={<ContactPage />} />
           <Route path="eink-converter" element={<EinkConverterPage />} />

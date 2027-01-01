@@ -33,6 +33,10 @@ const product = {
   bulkQuote: { minQty: 50, whatsappNumber: "60100000000" },
   marketplaces: [{ platform: "shopee", url: "https://shopee.com.my/product/1/2" }, { platform: "lazada", url: "https://www.lazada.com.my/products/i1.html" }],
 };
+// One of the products with a Bahasa Malaysia page (client/src/lib/locales.js).
+const MS_SLUG = "nfc-ntag-213-215-sticker-labels-13-56mhz-programmable-rfid-tag-for-name-card";
+const msProduct = { ...product, id: 2, slug: MS_SLUG, displayName: "NTAG213 Sticker" };
+const productBySlug = (slug) => (slug === MS_SLUG ? msProduct : product);
 const site = { whatsappNumber: "60100000000", bulkQuoteMinQty: 50, shopeeUrl: "https://shopee.com.my/wyr", shipping: null, minOrderSubtotalRm: null, welcomeVoucher: null };
 const BUYER = { name: "Secret Buyer", phone: "0123456789", addressLine: "1 Secret Street", postcode: "50000", city: "Kuala Lumpur", state: "Selangor" };
 const makeOrder = (orderNo, extra) => ({
@@ -50,7 +54,8 @@ const orders = {
 
 function api(url, body) {
   if (url.pathname === "/api/site") return site;
-  if (url.pathname === "/api/products/ntag215") return product;
+  if (url.pathname === "/api/products/ntag215" || url.pathname === `/api/products/${MS_SLUG}`) return productBySlug(url.pathname.split("/").pop());
+  if (url.pathname === "/api/products") return { items: [], total: 0, page: 1, pageSize: 24 };
   if (url.pathname.startsWith("/api/orders/")) return orders[url.pathname.split("/")[3]] ?? null;
   if (url.pathname === "/api/checkout/quote") {
     const lines = body.items.map(({ variantId, qty }) => {
@@ -85,8 +90,9 @@ const server = http.createServer(async (req, res) => {
     return;
   }
   let html = fs.readFileSync(path.join(dist, "index.html"), "utf8");
-  if (/^\/(contact|products\/[^/]+)$/.test(url.pathname)) {
-    const out = await render(req.url, { site: () => site, product: () => product, products: () => null, categories: () => [] });
+  if (url.pathname.startsWith("/ms/")) html = html.replace('<html lang="en">', '<html lang="ms">');
+  if (/^\/(contact|(ms\/)?products\/[^/]+)$/.test(url.pathname)) {
+    const out = await render(req.url, { site: () => site, product: productBySlug, products: () => null, categories: () => [] });
     html = html.replace('<div id="root"></div>', () => `<div id="root">${out.html}</div><script>window.__WYR_STATE__=${JSON.stringify(out.state).replace(/</g, "\\u003c")}</script>`);
   }
   res.writeHead(200, { "Content-Type": "text/html" }).end(html);
@@ -251,6 +257,57 @@ await check("WhatsApp link and contact form each send one generate_lead", async 
   await page.click("main button[type=submit]");
   await sleep(100);
   assert.deepEqual(await events(page), [{ name: "generate_lead", method: "whatsapp" }]);
+});
+await check("bulk order card: WhatsApp click says bulk_whatsapp and the item; the plain link still says whatsapp", async () => {
+  await page.open("/products/ntag215", "[data-testid=bulk-order-card]");
+  await page.evaluate(() => void (window.__ga.length = 0));
+  const link = '[data-testid=bulk-order-card] a[href*="wa.me"]';
+  assert.equal(await page.evaluate((s) => new URL(document.querySelector(s).href).searchParams.get("text"), link), "Hi WYR Technology, I'm enquiring about a bulk / business order for: NTAG215 Sticker. Could we discuss quantity and availability?");
+  await page.click(link);
+  await page.click('footer a[href*="wa.me"]');
+  assert.deepEqual(await events(page), [{ name: "generate_lead", method: "bulk_whatsapp", item_name: "NTAG215 Sticker" }, { name: "generate_lead", method: "whatsapp" }]);
+});
+await check("bulk enquiry form: filled in from the product page, sends one bulk_form lead", async () => {
+  await page.click('[data-testid=bulk-order-card] a[href^="/contact"]');
+  await page.waitFor("form textarea");
+  const form = () => page.evaluate(() => [document.querySelector("form select").value, document.querySelector("form textarea").value]);
+  const filled = ["Bulk / business quote", "Hi WYR Technology, I'd like to enquire about a bulk / business order for NTAG215 Sticker."];
+  assert.deepEqual(await form(), filled);
+  await page.open("/contact?topic=bulk&product=NTAG215%20Sticker", "form textarea"); // The same from the server.
+  assert.deepEqual(await form(), filled);
+  await page.type('input[autocomplete="name"]', BUYER.name);
+  await page.click("main button[type=submit]");
+  await sleep(100);
+  assert.deepEqual(await events(page), [{ name: "generate_lead", method: "bulk_form" }]);
+});
+await check("contact page: bulk card opens the form on the bulk topic and has its own WhatsApp lead; no Shopee pitch", async () => {
+  await page.open("/contact", "[data-testid=contact-bulk]");
+  await page.click('[data-testid=contact-bulk] a[href="#enquiry"]');
+  await sleep(50);
+  assert.deepEqual(await page.evaluate(() => [document.querySelector("form select").value, document.activeElement.autocomplete, document.querySelector("form textarea").value]), ["Bulk / business quote", "name", ""]);
+  await page.click('[data-testid=contact-bulk] a[href*="wa.me"]');
+  assert.deepEqual(await events(page), [{ name: "generate_lead", method: "bulk_whatsapp" }]);
+  assert.equal(await page.evaluate(() => /shopee|voucher/i.test(document.querySelector("main").innerText)), false);
+});
+await check("Malay product page: hydrates in Malay, tracks the same item, and the switcher changes language and <html lang>", async () => {
+  await page.open(`/ms/products/${MS_SLUG}`, "[data-testid=ms-description]");
+  assert.deepEqual((await events(page)).map((e) => [e.name, e.items[0].item_name]), [["view_item", "NTAG213 Sticker"]]);
+  const state = () => page.evaluate(() => [location.pathname, document.documentElement.lang, document.querySelector("[data-testid=bulk-order-card] h2").innerText]);
+  const ms = [`/ms/products/${MS_SLUG}`, "ms", "Pesanan pukal / perniagaan? Hubungi penjual terus"];
+  assert.deepEqual(await state(), ms);
+  await page.click("[data-testid=language-switcher] a[hreflang=en]");
+  await sleep(100);
+  assert.deepEqual(await state(), [`/products/${MS_SLUG}`, "en", "Bulk / business order? Talk to the seller directly"]);
+  await page.click("[data-testid=language-switcher] a[hreflang=ms]");
+  await sleep(100);
+  assert.deepEqual(await state(), ms);
+  await page.evaluate(() => void (window.__ga.length = 0));
+  await page.click('[data-testid=bulk-order-card] a[href*="wa.me"]');
+  assert.deepEqual(await events(page), [{ name: "generate_lead", method: "bulk_whatsapp", item_name: "NTAG213 Sticker" }]);
+});
+await check("in-app, the trading category list goes to /trading-tools", async () => {
+  await page.open("/products?category=trading-ea-indicators", "[data-testid=trading-intro]");
+  assert.equal(await page.evaluate(() => location.pathname + location.search), "/trading-tools");
 });
 await check("begin_checkout fires once with the cart, also while the form is filled in", async () => {
   await page.open("/checkout", "[data-testid=place-order]");

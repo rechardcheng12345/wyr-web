@@ -75,6 +75,8 @@ export function trackPurchase(order) {
 }
 
 export const trackWhatsappLead = () => track("generate_lead", { method: "whatsapp" });
+/** The contact form sent with the bulk order topic. */
+export const trackBulkFormLead = () => track("generate_lead", { method: "bulk_form" });
 
 const isHost = (host, domain) => host === domain || host.endsWith(`.${domain}`);
 
@@ -97,7 +99,8 @@ function outboundTarget(href) {
 
 /**
  * One listener for every WhatsApp and marketplace link on the public pages (see Layout). A link to one
- * product's listing names it in data-item-name; a link to the whole store has none.
+ * product's listing names it in data-item-name; a link to the whole store has none. A WhatsApp link with
+ * data-lead-method (e.g. "bulk_whatsapp") reports that method instead of plain "whatsapp".
  */
 export function listenForOutboundClicks() {
   const onClick = (e) => {
@@ -105,8 +108,11 @@ export function listenForOutboundClicks() {
     const link = e.target instanceof Element ? e.target.closest("a[href]") : null;
     const target = link && outboundTarget(link.href);
     if (!target) return;
-    if (target === "whatsapp") trackWhatsappLead();
-    else track("marketplace_click", { platform: target, ...(link.dataset.itemName && { item_name: link.dataset.itemName }) });
+    const { leadMethod, itemName } = link.dataset;
+    const item = itemName && { item_name: itemName };
+    if (target !== "whatsapp") track("marketplace_click", { platform: target, ...item });
+    else if (leadMethod) track("generate_lead", { method: leadMethod, ...item });
+    else trackWhatsappLead();
   };
   document.addEventListener("click", onClick, true);
   document.addEventListener("auxclick", onClick, true);

@@ -1,4 +1,5 @@
 import { fetchCategories, fetchProduct, fetchProducts, get } from "@/lib/api";
+import { TRADING_CATEGORY } from "@/lib/trading";
 
 // The public pages' queries, shared by the pages and by the server renderer (entry-server.jsx),
 // which fills the same keys so the browser starts with the data already on the page.
@@ -33,6 +34,13 @@ export function listFilters(params) {
     sort: SORTS.some((s) => s.value === params.get("sort")) ? params.get("sort") : "",
   };
 }
+
+/** The first page of a category, as /products?category=<slug> shows it. */
+export const categoryFilters = (category) => ({ category, q: "", page: 1, sort: "" });
+
+/** The Trading Tools page shows its whole category; 100 is the API's largest page. */
+export const TRADING_LIST = { category: TRADING_CATEGORY, pageSize: 100 };
+export const tradingToolsQuery = () => ({ queryKey: ["products", TRADING_LIST], queryFn: () => fetchProducts(TRADING_LIST) });
 
 export const productListQuery = (filters) => ({
   queryKey: ["products", filters],

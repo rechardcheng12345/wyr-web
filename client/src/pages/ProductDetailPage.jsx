@@ -1,7 +1,8 @@
 import { useQuery } from "@tanstack/react-query";
 import { ChevronRight, MessageCircle, RotateCcw, ShoppingCart, Truck } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { Link, useParams, useSearchParams } from "react-router-dom";
+import { Link, Navigate, useParams, useSearchParams } from "react-router-dom";
+import { BulkOrderCard } from "@/components/BulkOrderCard";
 import { ErrorState } from "@/components/ErrorState";
 import { FaqList } from "@/components/FaqList";
 import { MarketplaceStrip } from "@/components/MarketplaceStrip";
@@ -13,13 +14,23 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { trackAddToCart, trackViewItem } from "@/lib/analytics";
 import { ApiError } from "@/lib/api";
 import { useCart } from "@/lib/cart";
+import { categoryName, useLang, useLocalHref, useT } from "@/lib/i18n";
+import { MS_PRODUCT_SLUGS } from "@/lib/locales";
+import { MS_PRODUCTS, msProductDescription } from "@/lib/ms-content";
 import { hourText } from "@/lib/policy-text";
 import { lineTotal, savingPct, tierFor } from "@/lib/pricing";
 import { productQuery } from "@/lib/queries";
 import { shippingText, usePageMeta, useSiteInfo } from "@/lib/site";
 import { productTitle } from "@/lib/titles";
-import { cn, formatPrice, formatPriceRange, formatSold } from "@/lib/utils";
+import { TRADING_CATEGORY, TRADING_PATH } from "@/lib/trading";
+import { cn, formatPrice, formatPriceRange, soldCount } from "@/lib/utils";
 import { NotFoundPage } from "./NotFoundPage";
+
+/** /ms/products/:slug. A product without Bahasa Malaysia text goes to its English page, as on the server. */
+export function MsProductDetailPage() {
+  const { slug = "" } = useParams();
+  return MS_PRODUCT_SLUGS.includes(slug) ? <ProductDetailPage /> : <Navigate to={`/products/${slug}`} replace />;
+}
 
 export function ProductDetailPage() {
   const { slug = "" } = useParams();
@@ -52,8 +63,15 @@ function metaDescription(product, name) {
 
 function ProductView({ product }) {
   const site = useSiteInfo();
+  const lang = useLang();
+  const t = useT();
+  const localHref = useLocalHref();
   const name = product.displayName ?? product.name;
-  usePageMeta(productTitle(name, product.category?.name), metaDescription(product, name));
+  // The Bahasa Malaysia page has its own text instead of the database's English description and questions.
+  const ms = lang === "ms" ? MS_PRODUCTS[product.slug] : null;
+  usePageMeta(ms?.title ?? productTitle(name, product.category?.name), ms ? msProductDescription(product.slug, product.minPrice) : metaDescription(product, name));
+  const isTrading = product.category?.slug === TRADING_CATEGORY;
+  const faqs = ms?.faqs ?? product.faqs;
   const galleryImages = product.images.filter((i) => i.variantId === null);
   // ?variant=<id> (used by Google Shopping links, see server/src/merchant-feed.js) preselects that variant.
   const [searchParams] = useSearchParams();
@@ -90,16 +108,24 @@ function ProductView({ product }) {
 
   return (
     <div className="mx-auto max-w-6xl px-4 py-8">
-      <nav className="text-muted-foreground flex items-center gap-1 text-sm" aria-label="Breadcrumb">
-        <Link to="/products" className="hover:text-foreground">
-          Products
-        </Link>
-        {product.category?.slug && (
+      <nav className="text-muted-foreground flex items-center gap-1 text-sm" aria-label={t("Breadcrumb")}>
+        {isTrading ? (
+          <Link to={TRADING_PATH} className="hover:text-foreground">
+            Trading Tools
+          </Link>
+        ) : (
           <>
-            <ChevronRight className="size-3.5" />
-            <Link to={`/products?category=${product.category.slug}`} className="hover:text-foreground">
-              {product.category.name}
+            <Link to="/products" className="hover:text-foreground">
+              {t("Products")}
             </Link>
+            {product.category?.slug && (
+              <>
+                <ChevronRight className="size-3.5" />
+                <Link to={localHref(`/products?category=${product.category.slug}`)} className="hover:text-foreground">
+                  {categoryName(product.category, lang)}
+                </Link>
+              </>
+            )}
           </>
         )}
       </nav>
@@ -120,9 +146,9 @@ function ProductView({ product }) {
                     "focus-visible:ring-ring/50 aspect-square overflow-hidden rounded-lg border-2 outline-none focus-visible:ring-[3px]",
                     img.url === imageUrl ? "border-primary" : "border-transparent hover:border-border",
                   )}
-                  aria-label={`Show photo ${i + 1}`}
+                  aria-label={t("Show photo {n}", { n: i + 1 })}
                 >
-                  <ProductImage src={img.url} alt={`${name}, photo ${i + 1}`} sizes="110px" className="size-full" />
+                  <ProductImage src={img.url} alt={t("{name}, photo {n}", { name, n: i + 1 })} sizes="110px" className="size-full" />
                 </button>
               ))}
             </div>
@@ -132,9 +158,10 @@ function ProductView({ product }) {
         <div className="flex flex-col gap-6">
           <div>
             <h1 className="text-2xl leading-tight font-bold tracking-tight md:text-3xl">{name}</h1>
+            {ms && <p className="text-muted-foreground mt-1.5">{ms.tagline}</p>}
             {product.sold > 0 && (
               <p className="text-muted-foreground mt-1 text-sm" data-testid="sold-count">
-                {formatSold(product.sold)}
+                {t("{n} sold", { n: soldCount(product.sold) })}
               </p>
             )}
             <div className="mt-3 flex items-baseline gap-3">
@@ -143,15 +170,15 @@ function ProductView({ product }) {
             {variant && <StockNote stock={variant.stock} minQty={variant.minQty} />}
             {product.productType === "digital" && (
               <Badge variant="secondary" className={cn("mt-3", variant && "ml-2")} data-testid="virtual-badge">
-                Virtual product · delivered by email
+                {t("Virtual product · delivered by email")}
               </Badge>
             )}
             {site.shipping && product.productType !== "digital" && (
               <p className="text-muted-foreground mt-3 flex items-center gap-2 text-sm" data-testid="shipping-note">
                 <Truck className="size-4 shrink-0" />
                 <span>
-                  {shippingText(site.shipping)}
-                  {site.shipping.freeThresholdRm != null && <> · free from {formatPrice(site.shipping.freeThresholdRm)}</>}
+                  {shippingText(site.shipping, lang)}
+                  {site.shipping.freeThresholdRm != null && <> · {t("free from {amount}", { amount: formatPrice(site.shipping.freeThresholdRm) })}</>}
                 </span>
               </p>
             )}
@@ -159,11 +186,11 @@ function ProductView({ product }) {
               <p className="text-muted-foreground mt-1.5 flex items-center gap-2 text-sm" data-testid="returns-note">
                 <RotateCcw className="size-4 shrink-0" />
                 <span>
-                  Ships the same working day if paid before {hourText(site.policies.dispatchCutoffHour)} ·{" "}
+                  {t("Ships the same working day if paid before {hour}", { hour: hourText(site.policies.dispatchCutoffHour, lang) })} ·{" "}
                   <Link to="/returns" className="underline underline-offset-2">
-                    {site.policies.returnDays}-day returns
+                    {t("{days}-day returns", { days: site.policies.returnDays })}
                   </Link>{" "}
-                  for faulty or wrong items
+                  {t("for faulty or wrong items")}
                 </span>
               </p>
             )}
@@ -172,7 +199,8 @@ function ProductView({ product }) {
           {product.variants.length > 1 && (
             <div>
               <p className="text-sm font-medium">
-                Option{variant?.name && <span className="text-muted-foreground font-normal">: {variant.name}</span>}
+                {t("Option")}
+                {variant?.name && <span className="text-muted-foreground font-normal">: {variant.name}</span>}
               </p>
               <div className="mt-2 flex flex-wrap gap-2">
                 {product.variants.map((v) => {
@@ -193,7 +221,7 @@ function ProductView({ product }) {
                       )}
                     >
                       <span className={cn(soldOut && "line-through decoration-1")}>{v.name ?? v.sku}</span>
-                      {soldOut && <span className="block text-[11px] font-medium">Out of stock</span>}
+                      {soldOut && <span className="block text-[11px] font-medium">{t("Out of stock")}</span>}
                     </button>
                   );
                 })}
@@ -203,7 +231,10 @@ function ProductView({ product }) {
 
           <AddToCart key={variant?.id ?? "none"} product={product} variant={variant} image={imageUrl} />
 
-          {product.description && (
+          {product.productType !== "digital" && !isTrading && <BulkOrderCard itemName={name} />}
+
+          {ms && <MsDescription ms={ms} slug={product.slug} />}
+          {!ms && product.description && (
             <section className="border-t pt-6">
               <h2 className="text-lg font-semibold">Description</h2>
               <div className="text-muted-foreground mt-3 text-sm leading-relaxed [overflow-wrap:anywhere] whitespace-pre-line">{product.description}</div>
@@ -214,18 +245,18 @@ function ProductView({ product }) {
         </div>
       </div>
 
-      {product.faqs?.length > 0 && (
+      {faqs?.length > 0 && (
         <section className="mt-16">
-          <h2 className="text-xl font-bold tracking-tight sm:text-2xl">Questions about this product</h2>
+          <h2 className="text-xl font-bold tracking-tight sm:text-2xl">{t("Questions about this product")}</h2>
           <div className="mt-6">
-            <FaqList faqs={product.faqs} />
+            <FaqList faqs={faqs} />
           </div>
         </section>
       )}
 
       {product.related?.length > 0 && (
         <section className="mt-16" data-testid="related-products">
-          <h2 className="text-xl font-bold tracking-tight sm:text-2xl">More in {product.category?.name ?? "this category"}</h2>
+          <h2 className="text-xl font-bold tracking-tight sm:text-2xl">{t("More in {category}", { category: categoryName(product.category, lang) ?? t("this category") })}</h2>
           <div className="mt-6">
             <ProductGrid>
               {product.related.map((p) => (
@@ -239,8 +270,38 @@ function ProductView({ product }) {
   );
 }
 
+function MsDescription({ ms, slug }) {
+  const t = useT();
+  return (
+    <section className="border-t pt-6" data-testid="ms-description">
+      <h2 className="text-lg font-semibold">{t("Description")}</h2>
+      <div className="text-muted-foreground mt-3 text-sm leading-relaxed">
+        <p>{ms.intro}</p>
+        <ul className="mt-3 list-disc space-y-1 pl-5">
+          {ms.highlights.map((h) => (
+            <li key={h}>{h}</li>
+          ))}
+        </ul>
+      </div>
+      <h3 className="mt-6 font-semibold">{t("Specifications")}</h3>
+      <dl className="mt-3 divide-y rounded-lg border text-sm">
+        {ms.specs.map(([label, value]) => (
+          <div key={label} className="grid grid-cols-[2fr_3fr] gap-3 px-4 py-2">
+            <dt className="text-muted-foreground">{label}</dt>
+            <dd>{value}</dd>
+          </div>
+        ))}
+      </dl>
+      <Link to={`/products/${slug}`} hrefLang="en" className="text-primary mt-4 inline-block text-sm font-medium underline-offset-4 hover:underline">
+        {t("Read the full description in English")}
+      </Link>
+    </section>
+  );
+}
+
 function AddToCart({ product, variant, image }) {
   const cart = useCart();
+  const t = useT();
   const minQty = variant?.minQty ?? 1;
   const [qty, setQty] = useState(minQty);
   const [added, setAdded] = useState(null);
@@ -283,7 +344,7 @@ function AddToCart({ product, variant, image }) {
   }
 
   if (!variant) {
-    return <p className="text-muted-foreground rounded-lg border border-dashed p-4 text-sm">Choose an option to add it to your cart.</p>;
+    return <p className="text-muted-foreground rounded-lg border border-dashed p-4 text-sm">{t("Choose an option to add it to your cart.")}</p>;
   }
 
   const tierTable = tiers.length > 1 && <TierTable tiers={tiers} activeQty={purchasable ? lineQty : null} product={product} variant={variant} />;
@@ -293,7 +354,7 @@ function AddToCart({ product, variant, image }) {
     <div className="flex flex-col gap-4">
       {variant.quickQtys.length > 0 && (
         <div>
-          <p className="text-sm font-medium">Quantity (pieces)</p>
+          <p className="text-sm font-medium">{t("Quantity (pieces)")}</p>
           <div className="mt-2 flex flex-wrap gap-2" data-testid="quick-qtys">
             {[1, ...variant.quickQtys]
               .filter((q) => q >= minAdd)
@@ -313,10 +374,10 @@ function AddToCart({ product, variant, image }) {
                       clampedQty === q ? "border-primary bg-primary/5 text-primary font-medium" : "hover:bg-accent",
                     )}
                   >
-                    {q} pc{q === 1 ? "" : "s"}
+                    {t(q === 1 ? "{n} pc" : "{n} pcs", { n: q })}
                     {pct > 0 && (
                       <span className="block text-[11px] font-medium text-emerald-700" data-testid="quick-saving">
-                        {formatPrice(tierUnit)}/pc · Save {pct}%
+                        {t("{price}/pc · Save {pct}%", { price: formatPrice(tierUnit), pct })}
                       </span>
                     )}
                   </button>
@@ -327,7 +388,7 @@ function AddToCart({ product, variant, image }) {
       )}
       {minQty > 1 && (
         <p className="text-muted-foreground -mt-2 text-xs" data-testid="min-qty-note">
-          Min. {minQty} pcs
+          {t("Min. {n} pcs", { n: minQty })}
         </p>
       )}
 
@@ -335,7 +396,7 @@ function AddToCart({ product, variant, image }) {
         <QtyStepper value={clampedQty} min={minAdd} max={Math.max(canAdd, minAdd)} onChange={setQty} disabled={canAdd === 0} />
         <Button size="lg" className="flex-1" onClick={onAdd} disabled={canAdd === 0} data-testid="add-to-cart">
           <ShoppingCart />
-          Add to cart
+          {t("Add to cart")}
         </Button>
       </div>
 
@@ -343,11 +404,14 @@ function AddToCart({ product, variant, image }) {
         <div className="bg-muted/40 flex flex-wrap items-center justify-between gap-x-4 gap-y-1 rounded-lg px-4 py-3 text-sm" data-testid="live-price">
           <span>
             <span className="font-semibold">{formatPrice(unit)}</span>
-            <span className="text-muted-foreground"> / pc × {clampedQty}</span>
-            {savePct > 0 && <span className="ml-2 font-medium text-emerald-700">You save {savePct}%</span>}
+            <span className="text-muted-foreground">
+              {" "}
+              {t("/ pc")} × {clampedQty}
+            </span>
+            {savePct > 0 && <span className="ml-2 font-medium text-emerald-700">{t("You save {pct}%", { pct: savePct })}</span>}
           </span>
           <span>
-            Total <span className="font-semibold">{formatPrice(lineTotal(unit, clampedQty))}</span>
+            {t("Total")} <span className="font-semibold">{formatPrice(lineTotal(unit, clampedQty))}</span>
           </span>
           {nextTier && basePrice != null && (
             <button
@@ -356,11 +420,11 @@ function AddToCart({ product, variant, image }) {
               onClick={() => setQty(nextTier.minQty - inCart)}
               data-testid="next-tier"
             >
-              Buy {nextTier.minQty}, save {savingPct(basePrice, nextTier.unitPrice)}%
+              {t("Buy {n}, save {pct}%", { n: nextTier.minQty, pct: savingPct(basePrice, nextTier.unitPrice) })}
             </button>
           )}
           {inCart > 0 && tiers.length > 1 && (
-            <span className="text-muted-foreground w-full text-xs">Priced together with the {inCart} already in your cart.</span>
+            <span className="text-muted-foreground w-full text-xs">{t("Priced together with the {n} already in your cart.", { n: inCart })}</span>
           )}
         </div>
       )}
@@ -369,12 +433,12 @@ function AddToCart({ product, variant, image }) {
 
       {tierTable}
 
-      {canAdd === 0 && <p className="text-muted-foreground text-sm">You already have all {inCart} available in your cart.</p>}
+      {canAdd === 0 && <p className="text-muted-foreground text-sm">{t("You already have all {n} available in your cart.", { n: inCart })}</p>}
       {added !== null && added > 0 && (
         <p className="text-sm text-emerald-700" role="status">
-          Added {added} to your cart.{" "}
+          {t("Added {n} to your cart.", { n: added })}{" "}
           <Link to="/cart" className="font-medium underline underline-offset-4">
-            View cart ({cart.count})
+            {t("View cart ({n})", { n: cart.count })}
           </Link>
         </p>
       )}
@@ -383,6 +447,7 @@ function AddToCart({ product, variant, image }) {
 }
 
 function TierTable({ tiers, activeQty, product, variant }) {
+  const t = useT();
   const base = tiers[0].unitPrice;
   const active = activeQty != null ? tierFor(tiers, activeQty) : null;
   return (
@@ -390,19 +455,19 @@ function TierTable({ tiers, activeQty, product, variant }) {
       <table className="w-full">
         <thead className="bg-muted/40 text-muted-foreground text-left text-xs">
           <tr>
-            <th className="px-4 py-2 font-medium">Quantity</th>
-            <th className="px-4 py-2 font-medium">Price per piece</th>
-            <th className="px-4 py-2 text-right font-medium">You save</th>
+            <th className="px-4 py-2 font-medium">{t("Quantity")}</th>
+            <th className="px-4 py-2 font-medium">{t("Price per piece")}</th>
+            <th className="px-4 py-2 text-right font-medium">{t("You save")}</th>
           </tr>
         </thead>
         <tbody>
-          {tiers.map((t, i) => {
+          {tiers.map((tier, i) => {
             const upTo = tiers[i + 1]?.minQty;
             return (
-              <tr key={t.minQty} className={cn("border-t", t === active && "bg-primary/5 font-medium")}>
-                <td className="px-4 py-2">{upTo == null ? `${t.minQty}+` : upTo - 1 === t.minQty ? t.minQty : `${t.minQty}–${upTo - 1}`}</td>
-                <td className="px-4 py-2">{formatPrice(t.unitPrice)}</td>
-                <td className="px-4 py-2 text-right text-emerald-700">{i === 0 ? "" : `${savingPct(base, t.unitPrice)}%`}</td>
+              <tr key={tier.minQty} className={cn("border-t", tier === active && "bg-primary/5 font-medium")}>
+                <td className="px-4 py-2">{upTo == null ? `${tier.minQty}+` : upTo - 1 === tier.minQty ? tier.minQty : `${tier.minQty}–${upTo - 1}`}</td>
+                <td className="px-4 py-2">{formatPrice(tier.unitPrice)}</td>
+                <td className="px-4 py-2 text-right text-emerald-700">{i === 0 ? "" : `${savingPct(base, tier.unitPrice)}%`}</td>
               </tr>
             );
           })}
@@ -421,15 +486,16 @@ function TierTable({ tiers, activeQty, product, variant }) {
 }
 
 function BulkQuoteLink({ product, variant, qty, prominent }) {
+  const t = useT();
   const { whatsappNumber } = product.bulkQuote;
-  const label = "Bulk / business quote";
-  if (!whatsappNumber) return prominent ? null : <span className="text-muted-foreground">{label}: contact us</span>;
-  const text = `Hi WYR, I'd like a bulk quote for ${qty}+ pcs of ${product.name} (${variant.name ? `${variant.name}, ` : ""}SKU ${variant.sku}).`;
+  const label = t("Bulk / business quote");
+  if (!whatsappNumber) return prominent ? null : <span className="text-muted-foreground">{t("{label}: contact us", { label })}</span>;
+  const text = t("Hi WYR, I'd like a bulk quote for {qty}+ pcs of {item}.", { qty, item: `${product.name} (${variant.name ? `${variant.name}, ` : ""}SKU ${variant.sku})` });
   const href = `https://wa.me/${whatsappNumber}?text=${encodeURIComponent(text)}`;
   if (!prominent) {
     return (
       <a href={href} target="_blank" rel="noreferrer" className="text-primary font-medium underline-offset-4 hover:underline">
-        {label} on WhatsApp
+        {t("{label} on WhatsApp", { label })}
       </a>
     );
   }
@@ -443,13 +509,14 @@ function BulkQuoteLink({ product, variant, qty, prominent }) {
     >
       <MessageCircle className="size-5 shrink-0" />
       <span>
-        <span className="font-semibold">Buying {product.bulkQuote.minQty} or more?</span> Get a {label.toLowerCase()} on WhatsApp.
+        <span className="font-semibold">{t("Buying {n} or more?", { n: product.bulkQuote.minQty })}</span> {t("Get a bulk / business quote on WhatsApp.")}
       </span>
     </a>
   );
 }
 
 function VariantPrice({ product, variant }) {
+  const t = useT();
   if (!variant) {
     return <span className="text-2xl font-semibold">{formatPriceRange(product.minPrice, product.maxPrice)}</span>;
   }
@@ -460,12 +527,12 @@ function VariantPrice({ product, variant }) {
     <>
       <span className="text-2xl font-semibold">
         {formatPrice(onSale ? variant.specialPrice : variant.price)}
-        {perPiece && <span className="text-muted-foreground text-base font-normal"> / pc</span>}
+        {perPiece && <span className="text-muted-foreground text-base font-normal"> {t("/ pc")}</span>}
       </span>
       {onSale && <span className="text-muted-foreground text-base line-through">{formatPrice(variant.price)}</span>}
       {variant.tiers.length > 1 && lowest && (
         <span className="text-sm font-medium text-emerald-700">
-          as low as {formatPrice(lowest.unitPrice)} / pc for {lowest.minQty}+
+          {t("as low as {price} / pc for {n}+", { price: formatPrice(lowest.unitPrice), n: lowest.minQty })}
         </span>
       )}
     </>
@@ -473,9 +540,10 @@ function VariantPrice({ product, variant }) {
 }
 
 function StockNote({ stock, minQty = 1 }) {
+  const t = useT();
   if (stock == null) return null;
-  if (stock < minQty) return <Badge variant="muted" className="mt-3">Out of stock here, check the marketplaces</Badge>;
-  return <Badge variant="success" className="mt-3">{stock < 10 ? `Only ${stock} left` : "In stock"}</Badge>;
+  if (stock < minQty) return <Badge variant="muted" className="mt-3">{t("Out of stock here, check the marketplaces")}</Badge>;
+  return <Badge variant="success" className="mt-3">{stock < 10 ? t("Only {n} left", { n: stock }) : t("In stock")}</Badge>;
 }
 
 function DetailSkeleton() {
